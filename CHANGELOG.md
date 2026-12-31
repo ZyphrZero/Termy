@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-31
+
+### Added
+
+- Add a built-in **Antigravity CLI** (`agy`) workflow launcher with bundled multicolor and monochrome icons, platform-specific install and `agy update` commands, Windows `%LOCALAPPDATA%\agy\bin` installation discovery, and opt-in latest-version checks against `https://antigravity.google/api/releases.json`. See [#35](https://github.com/ZyphrZero/Termy/issues/35).
+
+### Changed
+
+- Redesign the Termy settings page around Obsidian's native grouped-card surface (`--setting-items-background`) with clean section headings, compact single-line workflow rows, collapsible drawers for uninstalled or disabled workflows, an integrated `84px` live theme preview with a segmented tab switcher, consolidated instance/scrollback and visibility/debug cards, and streamlined descriptions across all five locales (`en`, `zh-CN`, `ja`, `ko`, `ru`).
+- Upgrade `obsidian` typings to `1.16.0` and `typescript-eslint` to `8.79.0`, replace deprecated `Node.prototype.instanceOf` calls with cross-window safe checks, and expand `pnpm lint:obsidian` to validate `manifest.json`, `package.json`, and `LICENSE` alongside TypeScript sources.
+
+### Fixed
+
+- Resolve terminal copy/paste and search/select-all shortcuts (`Ctrl+C`, `Ctrl+Shift+C`, `Ctrl+V`, `Ctrl+Shift+V`, `Ctrl+F`, `Ctrl+Shift+A`) and `modifyOtherKeys` encoding using physical `event.code` fallback on non-Latin keyboard layouts (such as Greek, Cyrillic, and Korean) without breaking Latin remaps or `AltGraph`. Keep `Ctrl+Shift+V` as explicit text paste and let plain `Ctrl+V` pass through to the terminal when the clipboard holds non-text image or file payloads so AI CLIs (Claude Code, Codex CLI, Antigravity CLI) paste images natively. See [#34](https://github.com/ZyphrZero/Termy/issues/34).
+- Automatically refresh AI launcher readiness, installed versions, and open launcher menus or modals after terminal install or upgrade commands complete (including non-OSC 133 shells such as CMD, PowerShell, Git Bash, and WSL), route launcher commands to the newly opened terminal leaf, and update the `dsh-TUI` upgrade command to `dsh-tui update`.
+
 ## [1.5.2] - 2026-11-24
 
 ### Fixed
