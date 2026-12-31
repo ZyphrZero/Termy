@@ -222,13 +222,16 @@ function parseSvgMarkup(markup: string): SVGSVGElement | null {
   const trimmed = markup.trim();
   if (!trimmed) return null;
   const parsed = new DOMParser().parseFromString(trimmed, 'image/svg+xml');
-  const root = parsed.documentElement;
-  if (!root.instanceOf(SVGSVGElement)) {
+  // `importNode` re-binds the element to the active document so it can
+  // be inserted without "wrong document" errors and checked against that
+  // window's own `SVGSVGElement` constructor (popout-safe without
+  // deprecated `Node.prototype.instanceOf`).
+  const imported: Element = activeDocument.importNode(parsed.documentElement, true);
+  const SvgElementCtor = imported.ownerDocument.defaultView?.SVGSVGElement ?? SVGSVGElement;
+  if (!(imported instanceof SvgElementCtor)) {
     return null;
   }
-  // `importNode` re-binds the element to the active document so it can
-  // be inserted without "wrong document" errors.
-  return activeDocument.importNode(root, true);
+  return imported;
 }
 
 /**
