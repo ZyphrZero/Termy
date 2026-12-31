@@ -33,13 +33,14 @@ test('partitionLaunchers groups catalog scripts and leaves regular ones in regul
     { id: 'hermes' },
     { id: 'pi' },
     { id: 'dsh-tui' },
+    { id: 'antigravity' },
     { id: 'my-custom-workflow' },
   ];
 
   const partition = partitionLaunchers(scripts);
   assert.deepEqual(
     partition.codingAgent.map((script) => script.id),
-    ['claude-code', 'codex', 'opencode', 'hermes', 'pi', 'dsh-tui'],
+    ['claude-code', 'codex', 'opencode', 'hermes', 'pi', 'dsh-tui', 'antigravity'],
   );
   assert.deepEqual(partition.regular.map((script) => script.id), ['my-custom-workflow']);
 });
@@ -75,9 +76,9 @@ test('AI_LAUNCHER_CATALOG only contains coding agent entries today', () => {
     .sort();
   assert.deepEqual(
     codingAgentIds,
-    ['claude-code', 'codex', 'dsh-tui', 'hermes', 'opencode', 'pi'],
+    ['antigravity', 'claude-code', 'codex', 'dsh-tui', 'hermes', 'opencode', 'pi'],
   );
-  assert.equal(AI_LAUNCHER_CATALOG.length, 6);
+  assert.equal(AI_LAUNCHER_CATALOG.length, 7);
 });
 
 test('commandAvailabilityToLauncherStatus maps probe results to badge statuses', () => {
@@ -114,10 +115,31 @@ test('dsh-TUI advertises its official prerequisites and profile upgrade command'
     getInstallCommandForPlatform(entry, 'linux'),
     'npm install -g @deepseek-ai/dsh @deepseek-harness-tui/dsh-tui',
   );
+  assert.equal(getUpgradeCommandForPlatform(entry, 'darwin'), 'dsh-tui update');
+  assert.equal(getUpgradeCommandForPlatform(entry, 'linux'), 'dsh-tui update');
+  assert.equal(getUpgradeCommandForPlatform(entry, 'win32'), 'dsh-tui update');
+});
+
+test('Antigravity CLI advertises official platform install commands and agy update', () => {
+  const entry = getAiLauncherEntry('antigravity');
+  assert.ok(entry);
+  assert.equal(entry.detectCommand, 'agy');
   assert.equal(
-    getUpgradeCommandForPlatform(entry, 'linux'),
-    'dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@latest',
+    getInstallCommandForPlatform(entry, 'darwin'),
+    'curl -fsSL https://antigravity.google/cli/install.sh | bash',
   );
+  assert.equal(
+    getInstallCommandForPlatform(entry, 'linux'),
+    'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+  );
+  assert.equal(
+    getInstallCommandForPlatform(entry, 'win32'),
+    'irm https://antigravity.google/cli/install.ps1 | iex',
+  );
+  assert.equal(getUpgradeCommandForPlatform(entry, 'darwin'), 'agy update');
+  assert.equal(getUpgradeCommandForPlatform(entry, 'linux'), 'agy update');
+  assert.equal(getUpgradeCommandForPlatform(entry, 'win32'), 'agy update');
+  assert.equal(entry.npmPackage, undefined);
 });
 
 test('getInstallCommandForPlatform falls back to null for unsupported platforms', () => {
@@ -175,13 +197,16 @@ test('version registry sources match the documented endpoints', () => {
     ['hermes', 'github-release:NousResearch/hermes-agent'],
     ['pi', 'npm:@earendil-works/pi-coding-agent'],
     ['dsh-tui', 'npm:@deepseek-harness-tui/dsh-tui'],
+    ['antigravity', 'antigravity-release'],
   ]);
   for (const entry of AI_LAUNCHER_CATALOG) {
     const registry = entry.versionRegistry;
     assert.ok(registry, `${entry.presetId} missing registry`);
     const key = registry.kind === 'npm'
       ? `npm:${registry.package}`
-      : `github-release:${registry.repo}`;
+      : registry.kind === 'github-release'
+        ? `github-release:${registry.repo}`
+        : 'antigravity-release';
     assert.equal(key, expected.get(entry.presetId));
   }
 });

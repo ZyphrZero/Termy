@@ -54,7 +54,7 @@ Termy is built for people who already live in Obsidian and do real work in a ter
 - Combine terminal commands, Obsidian commands, and external links in a single workflow.
 - Launch workflows from the status bar menu, command palette, or built-in workflow commands.
 - Decide whether each workflow appears in the status bar, opens a terminal, starts a fresh terminal instance, or renames the target tab.
-- Start quickly with built-in launchers for Claude Code, Codex CLI, OpenCode, Gemini CLI, Hermes, Pi, and dsh-TUI.
+- Start quickly with built-in launchers for Claude Code, Codex CLI, OpenCode, Gemini CLI, Hermes, Pi, dsh-TUI, and Antigravity CLI.
 
 ### Obsidian Interactions
 
@@ -81,7 +81,7 @@ Termy is built for people who already live in Obsidian and do real work in a ter
 - Termy starts local WebSocket connections for its PTY backend and optional IDE bridge. These connections are used for local terminal transport and editor-context handoff.
 - Termy also starts a local-only dsh-TUI IDE selection bridge on `127.0.0.1`; it writes its authenticated discovery lock under `~/.dsh-tui/ide` and never sends that selection channel over the network.
 - Context-aware AI launchers can pass the active note path, selection, editor context, and vault/workspace path to local CLI tools. The Codex integration writes a vault-local helper skill under `.agents/skills/termy-obsidian-context/`.
-- Optional: when **Check for AI launcher updates** is enabled in settings, Termy queries `https://registry.npmjs.org` for the latest Claude Code, Codex CLI, Pi, and dsh-TUI releases, and `https://api.github.com` for the latest OpenCode and Hermes releases. The setting is **off by default** and offline mode disables it regardless of the toggle.
+- Optional: when **Check for AI launcher updates** is enabled in settings, Termy queries `https://registry.npmjs.org` for the latest Claude Code, Codex CLI, Pi, and dsh-TUI releases, `https://api.github.com` for the latest OpenCode and Hermes releases, and `https://antigravity.google/api/releases.json` for the latest Antigravity CLI release. The setting is **off by default** and offline mode disables it regardless of the toggle.
 
 ### Appearance & Ergonomics
 

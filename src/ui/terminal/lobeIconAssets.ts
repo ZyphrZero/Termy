@@ -35,6 +35,8 @@ import geminiCliMonoMarkup from '@lobehub/icons-static-svg/icons/geminicli.svg';
 import hermesAgentMonoMarkup from '@lobehub/icons-static-svg/icons/hermesagent.svg';
 import openAiMonoMarkup from '@lobehub/icons-static-svg/icons/openai.svg';
 import openCodeMonoMarkup from '@lobehub/icons-static-svg/icons/opencode.svg';
+import antigravityColorMarkup from '../../../assets/antigravity-logo.svg';
+import antigravityMonoMarkup from '../../../assets/antigravity-logo-mono.svg';
 import dshTuiLogoMarkup from '../../../assets/dsh-tui-logo.svg';
 import piLogoAutoMarkup from '../../../assets/pi-logo-auto.svg';
 
@@ -75,6 +77,7 @@ const LOBE_ICONS: readonly LobeIconAsset[] = [
   { key: 'opencode', label: 'OpenCode', mono: openCodeMonoMarkup },
   { key: 'dsh-tui', label: 'dsh-TUI', mono: dshTuiLogoMarkup },
   { key: 'pi', label: 'Pi', mono: piLogoAutoMarkup },
+  { key: 'antigravity', label: 'Antigravity', mono: antigravityMonoMarkup, color: antigravityColorMarkup },
 ];
 
 /**
@@ -94,6 +97,9 @@ const LOBE_ICON_ALIASES: Record<string, string> = {
   google: 'gemini',
   'google-gemini': 'gemini',
   'gemini-cli': 'geminicli',
+  'antigravity-cli': 'antigravity',
+  'google-antigravity': 'antigravity',
+  agy: 'antigravity',
   // Hermes family — `hermes` is the canonical preset id, while
   // lobehub's filename is `hermesagent`. Nous Research's brand mark
   // is identical to Hermes Agent's engraving, so we route it through
@@ -117,6 +123,7 @@ export const LOBE_ICON_PICKER_ORDER: readonly string[] = [
   'openai',
   'gemini',
   'geminicli',
+  'antigravity',
   'opencode',
   'dsh-tui',
   'hermes',

@@ -126,6 +126,7 @@ export function getCommonCommandLocations(
     if (env.LOCALAPPDATA) {
       directories.push(path.join(env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links'));
       directories.push(path.join(env.LOCALAPPDATA, 'Volta', 'bin'));
+      directories.push(path.join(env.LOCALAPPDATA, 'agy', 'bin'));
     }
     directories.push(path.join(home, 'scoop', 'shims'), path.join(home, '.hermes', 'venv', 'Scripts'));
     const programFiles = env.ProgramFiles || env.PROGRAMFILES;

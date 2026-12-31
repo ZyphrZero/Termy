@@ -3,8 +3,12 @@ import {
 } from './win32InputModeEncoder.ts';
 import {
   encodeClaudeCodeExtendedKey,
+  isAltGraphModifier,
+  resolveLatinShortcutKey,
   type ClaudeCodeExtendedKeyboardMode,
 } from './claudeCodeTuiSupport.ts';
+
+export { isAltGraphModifier, resolveLatinShortcutKey } from './claudeCodeTuiSupport.ts';
 
 export interface KeyboardEventLike {
   type: string;
@@ -27,6 +31,7 @@ export interface KeyboardDecisionContext {
   shiftEnterMode?: 'newline' | 'win32-input-mode';
   extendedKeyboardMode?: ClaudeCodeExtendedKeyboardMode;
   isComposing?: boolean;
+  hasNonTextClipboard?: boolean | (() => boolean);
 }
 
 export type KeyboardDecision =
@@ -49,6 +54,7 @@ export interface EnhancedKeyboardProtocolHandlers {
   getSelection: () => string;
   clearSelection: () => void;
   readClipboardText: () => Promise<string>;
+  hasNonTextClipboardAsync?: () => Promise<boolean>;
   writeClipboardText: (text: string) => Promise<void>;
   insertText: (text: string) => void;
   pasteText: (text: string) => void;
@@ -67,12 +73,73 @@ export function formatPastedTerminalText(text: string, bracketedPasteMode: boole
   return `\x1b[200~${text}\x1b[201~`;
 }
 
+export interface NonTextClipboardCheckOptions {
+  readPlainText?: () => string;
+  hasNativeFilePayload?: () => boolean;
+}
+
+/**
+ * Determine whether clipboard formats contain an image or file payload with no
+ * non-empty plain text. Rich text copies (such as spreadsheets or documents)
+ * often include both `text/plain` and `image/png`, so non-empty plain text
+ * still routes through text paste.
+ */
+export function hasNonTextOnlyClipboardFormats(
+  formats: readonly string[],
+  options: NonTextClipboardCheckOptions = {},
+): boolean {
+  const normalized = formats.map((format) => format.trim().toLowerCase());
+  const hasPlainText = normalized.some(
+    (format) => format === 'text/plain' || format.startsWith('text/plain;'),
+  );
+  const hasImage = normalized.some((format) => format.startsWith('image/'));
+  const hasFilePayload =
+    options.hasNativeFilePayload?.() === true ||
+    normalized.some(
+      (format) =>
+        format === 'text/uri-list' ||
+        format.startsWith('text/uri-list;') ||
+        format === 'x-special/gnome-copied-files' ||
+        format === 'application/x-moz-file',
+    );
+
+  if (hasPlainText) {
+    return (
+      (hasImage || hasFilePayload) &&
+      options.readPlainText !== undefined &&
+      options.readPlainText().length === 0
+    );
+  }
+
+  return hasImage || hasFilePayload;
+}
+
+export function hasNonTextOnlyClipboardItems(
+  items: ReadonlyArray<{ types: readonly string[] }>,
+): boolean {
+  const allTypes = items.flatMap((item) => Array.from(item.types));
+  return hasNonTextOnlyClipboardFormats(allTypes);
+}
+
+function resolveHasNonTextClipboard(
+  value: KeyboardDecisionContext['hasNonTextClipboard'],
+): boolean {
+  return typeof value === 'function' ? value() : value === true;
+}
+
 function isImeCompositionKeyboardEvent(event: KeyboardEventLike): boolean {
   return (
     event.isComposing === true ||
     event.key === 'Process' ||
     event.keyCode === 229 ||
-    (!!event.key && event.key.length === 1 && /[ㄱ-ㅎ|ㅏ-ㅣ|가-힣]/.test(event.key))
+    (
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !!event.key &&
+      event.key.length === 1 &&
+      /[ㄱ-ㅎ|ㅏ-ㅣ|가-힣]/.test(event.key)
+    )
   );
 }
 
@@ -86,16 +153,30 @@ export function evaluateKeyboardDecision(
     return { type: 'allow-default' };
   }
 
+  const isCtrlChord =
+    event.ctrlKey && !event.altKey && !event.metaKey && !isAltGraphModifier(event);
+  const shortcutKey = resolveLatinShortcutKey(event);
+
   if (context.shiftEnterMode === 'win32-input-mode') {
     if (event.type === 'keypress') {
       return { type: 'block-default' };
     }
 
-    if (event.type === 'keydown' && event.ctrlKey && event.key === 'c' && context.hasSelection) {
+    if (event.type === 'keydown' && isCtrlChord && shortcutKey === 'c' && context.hasSelection) {
       return { type: 'copy-selection' };
     }
 
-    if (event.type === 'keydown' && event.ctrlKey && event.key === 'v') {
+    if (event.type === 'keydown' && isCtrlChord && event.shiftKey && shortcutKey === 'v') {
+      return { type: 'paste-from-clipboard' };
+    }
+
+    if (
+      event.type === 'keydown' &&
+      isCtrlChord &&
+      !event.shiftKey &&
+      shortcutKey === 'v' &&
+      !resolveHasNonTextClipboard(context.hasNonTextClipboard)
+    ) {
       return { type: 'paste-from-clipboard' };
     }
 
@@ -119,15 +200,26 @@ export function evaluateKeyboardDecision(
     return { type: 'allow-default' };
   }
 
-  if (event.ctrlKey && event.key === 'c') {
-    if (!context.hasSelection) {
-      return { type: 'allow-default' };
+  if (isCtrlChord && shortcutKey === 'c') {
+    if (context.hasSelection) {
+      return { type: 'copy-selection' };
     }
 
-    return { type: 'copy-selection' };
+    if (!event.shiftKey) {
+      return { type: 'allow-default' };
+    }
   }
 
-  if (event.ctrlKey && event.key === 'v') {
+  if (isCtrlChord && event.shiftKey && shortcutKey === 'v') {
+    return { type: 'paste-from-clipboard' };
+  }
+
+  if (
+    isCtrlChord &&
+    !event.shiftKey &&
+    shortcutKey === 'v' &&
+    !resolveHasNonTextClipboard(context.hasNonTextClipboard)
+  ) {
     return { type: 'paste-from-clipboard' };
   }
 
@@ -187,6 +279,8 @@ export class EnhancedKeyboardProtocol {
       hasSelection: this.handlers.hasSelection(),
       shiftEnterMode: decisionContext.shiftEnterMode ?? 'newline',
       extendedKeyboardMode: decisionContext.extendedKeyboardMode ?? 'none',
+      isComposing: decisionContext.isComposing,
+      hasNonTextClipboard: decisionContext.hasNonTextClipboard,
     });
 
     switch (decision.type) {
@@ -204,7 +298,7 @@ export class EnhancedKeyboardProtocol {
           this.suppressWin32ShortcutEvents = true;
         }
         event.preventDefault?.();
-        this.pasteClipboard();
+        this.pasteClipboard(this.resolveCtrlVFallbackInput(event, decisionContext));
         return false;
       case 'block-default':
         event.preventDefault?.();
@@ -248,12 +342,48 @@ export class EnhancedKeyboardProtocol {
       });
   }
 
-  private pasteClipboard(): void {
+  private resolveCtrlVFallbackInput(
+    event: KeyboardEventLike,
+    decisionContext: Partial<KeyboardDecisionContext>,
+  ): string | null {
+    if (event.shiftKey) {
+      return null;
+    }
+
+    if (decisionContext.shiftEnterMode === 'win32-input-mode') {
+      const keyDown = encodeWin32InputModeKeyEvent(event);
+      if (keyDown) {
+        const keyUp = encodeWin32InputModeKeyEvent({ ...event, type: 'keyup' });
+        return `${keyDown}${keyUp ?? ''}`;
+      }
+      return '\x16';
+    }
+
+    const extended = encodeClaudeCodeExtendedKey(
+      event,
+      decisionContext.extendedKeyboardMode ?? 'none',
+    );
+    if (extended) {
+      return extended;
+    }
+
+    return '\x16';
+  }
+
+  private pasteClipboard(fallbackInput: string | null = null): void {
     void this.handlers.readClipboardText()
-      .then((text) => {
+      .then(async (text) => {
         if (text) {
           this.handlers.flushPendingInput();
           this.handlers.pasteText(text);
+          return;
+        }
+
+        if (fallbackInput && this.handlers.hasNonTextClipboardAsync) {
+          const hasNonText = await this.handlers.hasNonTextClipboardAsync();
+          if (hasNonText) {
+            this.handlers.queueInput(fallbackInput);
+          }
         }
       })
       .catch((error) => {

@@ -18,14 +18,28 @@ import type { ShellEvent } from './services/server/types';
 
 class ShellEvents {
   readonly listeners = new Set<(event: ShellEvent) => void>();
+  readonly promptListeners = new Set<() => void>();
+  readonly written: string[] = [];
+  title = '';
+  focused = false;
   alive = true;
   isAlive(): boolean { return this.alive; }
+  setTitle(title: string): void { this.title = title; }
+  write(data: string): void { this.written.push(data); }
+  focus(): void { this.focused = true; }
   onShellEvent(listener: (event: ShellEvent) => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   }
+  onPromptDetected(listener: () => void): () => void {
+    this.promptListeners.add(listener);
+    return () => { this.promptListeners.delete(listener); };
+  }
   complete(exitCode = 0): void {
     for (const listener of this.listeners) listener({ type: 'command_end', source: 'osc133', exitCode });
+  }
+  prompt(): void {
+    for (const listener of this.promptListeners) listener();
   }
 }
 
@@ -53,11 +67,22 @@ class Element {
 
 type Plugin = {
   refreshAiLauncherSnapshot(entry: AiLauncherCatalogEntry): Promise<AiLauncherStatusSnapshot | null>;
+  refreshAiLauncherAvailability(): Promise<void>;
   probeLauncher(command: string): Promise<{ pathAvailable: 'ready'; localVersion: CommandVersionResult }>;
-  startUpgradeWatchdog(entry: AiLauncherCatalogEntry, before: AiLauncherStatusSnapshot, intent: 'upgrade' | 'install', terminal: ShellEvents): void;
+  runLauncherCommand(script: { id: string; name: string; actions: [] }, entry: AiLauncherCatalogEntry, command: string, intent: 'upgrade' | 'install'): Promise<void>;
+  startUpgradeWatchdog(entry: AiLauncherCatalogEntry, before: AiLauncherStatusSnapshot | null, intent: 'upgrade' | 'install', terminal: ShellEvents, displayName?: string): void;
   stopUpgradeWatchdog(id: string): void;
+  handleTerminalLauncherActivity(kind: 'command-submitted' | 'command-settled'): void;
+  handleExternalLauncherActivity(): void;
+  togglePresetScriptsMenu(event: { clientX: number; clientY: number }): void;
+  showPresetScriptsMenuAtPoint(x: number, y: number): void;
+  getLeafForNewTerminal(): { view?: unknown; updateHeader?: () => void };
+  activateTerminalView(leaf?: { view?: unknown }): Promise<void>;
+  getActiveTerminalView(): unknown;
+  focusTerminalView(view: unknown, terminal: ShellEvents): void;
   getAiLauncherSnapshot(id: string): AiLauncherStatusSnapshot | undefined;
   setAiLauncherSnapshot(id: string, snapshot: AiLauncherStatusSnapshot): void;
+  onAiLauncherSnapshotsChanged(listener: (id: string, snapshot: AiLauncherStatusSnapshot) => void): () => void;
   createAiLauncherMenuItem(script: { id: string; name: string; actions: [] }, entry: AiLauncherCatalogEntry): Element;
   mountPresetScriptsMenu(menu: Element): void;
   closePresetScriptsMenu(): void;
@@ -87,7 +112,7 @@ async function fixture() {
   const errors: unknown[][] = [];
   const cleared: string[] = [];
   const openedModals: LauncherInstallModalOptions[] = [];
-  const timers = new Map<number, () => void>();
+  const timers = new Map<number, { callback: () => void; delay: number }>();
   const terminal = new ShellEvents();
   const entry: AiLauncherCatalogEntry = {
     presetId: 'example-agent', category: 'coding-agent', detectCommand: 'example-agent',
@@ -95,6 +120,8 @@ async function fixture() {
   };
   let now = 0;
   let timerId = 0;
+  let envClears = 0;
+  let envRefreshes = 0;
   const document = {
     body: new Element(),
     addEventListener: () => {},
@@ -105,15 +132,30 @@ async function fixture() {
     module: output, exports: output.exports, process, console, activeDocument: document,
     activeWindow: { createDiv: () => new Element(), createSpan: () => new Element(), createEl: () => new Element() },
     Date: class extends Date { static now(): number { return now; } },
-    window: { setTimeout: (callback: () => void) => { timers.set(++timerId, callback); return timerId; }, clearTimeout: (id: number) => timers.delete(id) },
+    window: {
+      setTimeout: (callback: () => void, delay = 0) => {
+        timers.set(++timerId, { callback, delay });
+        return timerId;
+      },
+      clearTimeout: (id: number) => timers.delete(id),
+    },
     require: (id: string) => {
       if (id === 'obsidian') return { Plugin: class {}, Notice: class { constructor(text: string) { notices.push(text); } }, setIcon: () => {}, setTooltip: (el: Element, text: string) => { el.tooltip = text; } };
       if (id === './i18n') return { t: (key: string, args?: Record<string, string>) => `${key} ${JSON.stringify(args ?? {})}` };
       if (id === './utils/logger') return { errorLog: (...args: unknown[]) => errors.push(args) };
-      if (id === './ui/terminal/terminalView') return { TerminalView: class {} };
-      if (id === './services/terminal/commandVersionProbe') return { compareVersions, clearCommandVersionCache: (command: string) => { cleared.push(command); clearCommandVersionCache(command); } };
+      if (id === './ui/terminal/terminalView') return { TERMINAL_VIEW_TYPE: 'terminal-view', TerminalView: class {} };
+      if (id === './ui/terminal/terminalWorkspaceController') return { TerminalWorkspaceController: class {}, waitForTerminalView: (leaf: { view?: unknown }) => Promise.resolve(leaf.view ?? null) };
+      if (id === './services/terminal/commandVersionProbe') return {
+        compareVersions,
+        clearCommandVersionCache: (command = '') => { cleared.push(command); clearCommandVersionCache(command || undefined); },
+      };
+      if (id === './services/terminal/enrichedShellEnv') return {
+        clearEnrichedShellEnvCache: () => { envClears += 1; },
+        getEnrichedShellEnv: () => { envRefreshes += 1; return Promise.resolve({ PATH: '/example/bin' }); },
+        getCachedEnrichedShellPath: () => '/example/bin',
+      };
       if (id === './services/terminal/aiLauncherStatus') return { buildAiLauncherStatusSnapshot, readinessToBadge: (value: string) => value === 'unknown' ? 'checking' : value };
-      if (id === './services/terminal/aiLauncherCatalog') return { getInstallCommandForPlatform, getUpgradeCommandForPlatform: () => 'example-agent update', getAiLauncherEntry: (presetId: string) => presetId === entry.presetId ? entry : undefined };
+      if (id === './services/terminal/aiLauncherCatalog') return { AI_LAUNCHER_CATALOG: [entry], getInstallCommandForPlatform, getUpgradeCommandForPlatform: () => 'example-agent update', getAiLauncherEntry: (presetId: string) => presetId === entry.presetId ? entry : undefined };
       if (id === './services/terminal/nodeRuntime') return { buildNpmPackageInstallCommand, getNodeRuntimeRecommendation, getNodeDownloadUrl };
       if (id === './ui/terminal/launcherInstallModal') return { LauncherInstallModal: class { constructor(_app: unknown, options: LauncherInstallModalOptions) { openedModals.push(options); } open(): void {} } };
       if (id === './services/terminal/latestVersionRegistry') return { clearLatestVersionCache: () => {} };
@@ -124,12 +166,23 @@ async function fixture() {
   const plugin = new output.exports.default();
   plugin.settings = { checkAiLauncherUpdates: false };
   return { plugin, entry, terminal, notices, errors, timers, cleared, openedModals,
+    envClears: () => envClears,
+    envRefreshes: () => envRefreshes,
+    advanceTime: (ms: number) => { now += ms; },
+    runNextTimer: async (delayFilter?: number) => {
+      const next = Array.from(timers.entries()).find(([, item]) => delayFilter === undefined || item.delay === delayFilter);
+      assert.ok(next, 'Expected a scheduled timer');
+      timers.delete(next[0]);
+      now += next[1].delay;
+      next[1].callback();
+      await flush();
+    },
     tick: async (elapsed = 5_000) => {
       now += elapsed;
-      const next = timers.entries().next().value as [number, () => void] | undefined;
+      const next = timers.entries().next().value as [number, { callback: () => void; delay: number }] | undefined;
       assert.ok(next, 'An unfinished update must retain a scheduled check');
       timers.delete(next[0]);
-      next[1]();
+      next[1].callback();
       await flush();
     },
   };
@@ -352,4 +405,115 @@ test('automatic completion rechecks a real upgraded executable and publishes its
   assert.equal(f.plugin.getAiLauncherSnapshot(f.entry.presetId)?.local, '2.0.0');
   assert.ok(f.notices[0].includes('2.0.0'));
   assert.equal(f.timers.size, 0);
+});
+
+test('non-OSC133 prompt returns trigger an immediate recheck and report the preset display name', async () => {
+  const f = await fixture();
+  let version = '1.0.0';
+  f.plugin.refreshAiLauncherSnapshot = () => Promise.resolve(snapshot(version, '2.0.0'));
+  f.plugin.startUpgradeWatchdog(f.entry, snapshot('1.0.0', '2.0.0'), 'upgrade', f.terminal, 'Example Agent');
+  await flush();
+  // Startup prompts within the initial 200ms grace window are ignored.
+  f.terminal.prompt();
+  assert.equal(Array.from(f.timers.values()).some((item) => item.delay === 250), false);
+
+  f.advanceTime(500);
+  version = '2.0.0';
+  f.terminal.prompt();
+  await f.runNextTimer(250);
+  assert.equal(f.notices.length, 1);
+  assert.ok(f.notices[0].includes('Example Agent'));
+  assert.ok(f.notices[0].includes('2.0.0'));
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.terminal.promptListeners.size, 0);
+});
+
+test('install monitoring refreshes enriched shell PATH before re-probing missing launchers', async () => {
+  const f = await fixture();
+  const missing = buildAiLauncherStatusSnapshot({ pathAvailable: 'not-installed', local: { version: null, resolvedFrom: null }, latest: null });
+  let installed = false;
+  f.plugin.refreshAiLauncherSnapshot = () => Promise.resolve(installed ? snapshot('1.2.0') : missing);
+  f.plugin.startUpgradeWatchdog(f.entry, missing, 'install', f.terminal, 'Example Agent');
+  await flush();
+  assert.equal(f.envClears(), 0);
+  assert.equal(f.envRefreshes(), 0);
+
+  installed = true;
+  await f.tick();
+  assert.equal(f.envClears(), 1);
+  assert.equal(f.envRefreshes(), 1);
+  assert.equal(f.notices.length, 1);
+  assert.ok(f.notices[0].includes('launcherInstalled'));
+  assert.ok(f.notices[0].includes('Example Agent'));
+});
+
+test('runLauncherCommand writes and monitors the newly opened leaf even when another terminal is active', async () => {
+  const f = await fixture();
+  const olderTerminal = new ShellEvents();
+  const newTerminal = new ShellEvents();
+  const targetLeaf: { view?: unknown; updateHeader?: () => void } = {};
+  const newView = {
+    leaf: targetLeaf,
+    getViewType: () => 'terminal-view',
+    waitForTerminalInstance: () => Promise.resolve(newTerminal),
+  };
+  const olderView = {
+    leaf: {},
+    getViewType: () => 'terminal-view',
+    waitForTerminalInstance: () => Promise.resolve(olderTerminal),
+  };
+  f.plugin.getLeafForNewTerminal = () => targetLeaf;
+  f.plugin.activateTerminalView = () => {
+    targetLeaf.view = newView;
+    return Promise.resolve();
+  };
+  f.plugin.getActiveTerminalView = () => olderView;
+  f.plugin.focusTerminalView = () => {};
+  f.plugin.refreshAiLauncherSnapshot = () => Promise.resolve(snapshot('2.0.0', '2.0.0'));
+  f.plugin.setAiLauncherSnapshot(f.entry.presetId, snapshot('1.0.0', '2.0.0'));
+
+  await f.plugin.runLauncherCommand(
+    { id: f.entry.presetId, name: 'Example Agent', actions: [] },
+    f.entry,
+    'example-agent update',
+    'upgrade',
+  );
+  await flush();
+  assert.deepEqual(olderTerminal.written, []);
+  assert.deepEqual(newTerminal.written, ['example-agent update\r']);
+  assert.equal(olderTerminal.listeners.size, 0);
+  assert.ok(f.notices[0].includes('Example Agent'));
+});
+
+test('terminal activity refreshes open launcher surfaces and invalidates stale menu cache on next open', async () => {
+  const f = await fixture();
+  let refreshes = 0;
+  f.plugin.setAiLauncherSnapshot(f.entry.presetId, snapshot('1.0.0', '2.0.0'));
+  f.plugin.refreshAiLauncherAvailability = () => { refreshes += 1; return Promise.resolve(); };
+  f.plugin.showPresetScriptsMenuAtPoint = () => {};
+
+  // No open surface: terminal completion marks cache dirty without spawning background probes.
+  f.plugin.handleTerminalLauncherActivity('command-settled');
+  assert.equal(f.timers.size, 0);
+  assert.equal(refreshes, 0);
+
+  // Opening the menu consumes the dirty flag and clears the 60s version cache synchronously.
+  f.plugin.togglePresetScriptsMenu({ clientX: 0, clientY: 0 });
+  await flush();
+  assert.deepEqual(f.cleared, ['']);
+  assert.equal(refreshes, 1);
+
+  // Reopening immediately without new terminal/window activity reuses the warm cache.
+  f.plugin.togglePresetScriptsMenu({ clientX: 0, clientY: 0 });
+  await flush();
+  assert.deepEqual(f.cleared, ['']);
+  assert.equal(refreshes, 2);
+
+  // While a launcher surface is subscribed, window focus or command completion auto-refreshes.
+  const unsubscribe = f.plugin.onAiLauncherSnapshotsChanged(() => {});
+  f.plugin.handleExternalLauncherActivity();
+  await f.runNextTimer(350);
+  assert.equal(refreshes, 3);
+  assert.deepEqual(f.cleared, ['', '']);
+  unsubscribe();
 });

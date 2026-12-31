@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
-import { discoverCommandInstallations, normalizeInstallationPath } from './commandInstallationDiscovery.ts';
+import {
+  discoverCommandInstallations,
+  getCommonCommandLocations,
+  normalizeInstallationPath,
+} from './commandInstallationDiscovery.ts';
 import { clearCommandVersionCache, probeCommandVersion } from './commandVersionProbe.ts';
 import { getPathEnvKey } from './envHelpers.ts';
 import { runProbeCommand } from './childProcessUtils.ts';
@@ -180,6 +184,15 @@ test('bare Windows batch commands preserve their own directory when resolved thr
 test('Windows path identity is case-insensitive without changing POSIX identity', () => {
   assert.equal(normalizeInstallationPath('C:/Tools/Agent.CMD', 'win32'), normalizeInstallationPath('c:\\tools\\agent.cmd', 'win32'));
   assert.notEqual(normalizeInstallationPath('/opt/Tools/agent', 'linux'), normalizeInstallationPath('/opt/tools/agent', 'linux'));
+});
+
+test('Windows common command locations include the default Antigravity CLI install directory', () => {
+  const locations = getCommonCommandLocations(
+    { LOCALAPPDATA: 'C:\\Users\\example\\AppData\\Local' },
+    'C:\\Users\\example',
+    'win32',
+  );
+  assert.ok(locations.directories.includes('C:\\Users\\example\\AppData\\Local\\agy\\bin'));
 });
 
 test.after(() => clearCommandVersionCache());

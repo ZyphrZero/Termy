@@ -122,6 +122,7 @@ export default class TerminalPlugin extends Plugin {
       this.getTerminalWorkspaceController().createPublicTerminal(options),
   });
   private apiAvailable = false;
+  private _isUnloading = false;
   declare settings: TerminalSettings;
   featureVisibilityManager!: FeatureVisibilityManager;
   private editorSelectionHighlightManager: EditorSelectionHighlightManager | null = null;
@@ -158,6 +159,11 @@ export default class TerminalPlugin extends Plugin {
    * or the user opts in to update checks while the page is open.
    */
   private _aiLauncherSnapshotListeners: Set<(presetId: string, snapshot: AiLauncherStatusSnapshot) => void> = new Set();
+  private _presetScriptsListeners: Set<() => void> = new Set();
+  private _aiLauncherCacheDirty = false;
+  private _aiLauncherAutoRefreshTimer: number | null = null;
+  private _aiLauncherAutoRefreshInFlight = false;
+  private _aiLauncherAutoRefreshQueued = false;
   private _alwaysOnTopTerminalLeaf: WorkspaceLeaf | null = null;
 
   // Registered preset script commands
@@ -219,6 +225,7 @@ export default class TerminalPlugin extends Plugin {
             ...(this._agentContextBridge?.getTerminalEnv() ?? {}),
           }),
           () => this.saveSettings(),
+          (kind) => this.handleTerminalLauncherActivity(kind),
         );
       
       debugLog('[TerminalPlugin] TerminalService initialized');
@@ -252,8 +259,19 @@ export default class TerminalPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on('window-open', (_workspaceWindow, win) => {
         installCanvasFontCompat(win);
+        this.registerDomEvent(win, 'focus', () => {
+          this.handleExternalLauncherActivity();
+        });
       }),
     );
+    this.registerDomEvent(window, 'focus', () => {
+      this.handleExternalLauncherActivity();
+    });
+    this.registerDomEvent(activeDocument, 'visibilitychange', () => {
+      if (!activeDocument.hidden) {
+        this.handleExternalLauncherActivity();
+      }
+    });
 
     // Initialize the i18n service
     i18n.initialize();
@@ -350,12 +368,18 @@ export default class TerminalPlugin extends Plugin {
    * Called when the plugin unloads
    */
   onunload(): void {
+    this._isUnloading = true;
     this.apiAvailable = false;
     void this.handleUnload();
   }
 
   private async handleUnload(): Promise<void> {
     debugLog(t('plugin.unloadingMessage'));
+
+    if (this._aiLauncherAutoRefreshTimer !== null) {
+      window.clearTimeout(this._aiLauncherAutoRefreshTimer);
+      this._aiLauncherAutoRefreshTimer = null;
+    }
 
     // Stop any in-flight launcher upgrade watchdogs so their poll
     // timers do not outlive the plugin lifecycle.
@@ -1766,7 +1790,9 @@ export default class TerminalPlugin extends Plugin {
     const modal = new PresetScriptModal(this.app, newScript, (updatedScript: PresetScript) => {
       scripts.push(updatedScript);
       this.settings.presetScripts = scripts;
-      void this.saveSettings();
+      void this.saveSettings().then(() => {
+        this.notifyPresetScriptsChanged();
+      });
     }, true);
     modal.open();
   }
@@ -1780,7 +1806,9 @@ export default class TerminalPlugin extends Plugin {
         scripts[index] = updatedScript;
       }
       this.settings.presetScripts = scripts;
-      void this.saveSettings();
+      void this.saveSettings().then(() => {
+        this.notifyPresetScriptsChanged();
+      });
     }, false);
     modal.open();
   }
@@ -1820,7 +1848,9 @@ export default class TerminalPlugin extends Plugin {
     confirmBtn.addEventListener('click', () => {
       modal.close();
       this.settings.presetScripts = (this.settings.presetScripts ?? []).filter(s => s.id !== scriptId);
-      void this.saveSettings();
+      void this.saveSettings().then(() => {
+        this.notifyPresetScriptsChanged();
+      });
     });
     modal.open();
   }
@@ -1832,8 +1862,16 @@ export default class TerminalPlugin extends Plugin {
     }
     // Kick off a background availability refresh — the menu still renders
     // immediately using the most recent snapshot; the badges update in place
-    // once new probe results arrive.
-    void this.refreshAiLauncherAvailability();
+    // once new probe results arrive. If a terminal command ran or the window
+    // regained focus since the last probe, invalidate the 60s version cache
+    // synchronously so both this refresh and row probes read fresh versions.
+    if (this._aiLauncherCacheDirty) {
+      this._aiLauncherCacheDirty = false;
+      clearCommandVersionCache();
+      void this.refreshMissingLauncherEnvironmentAndAvailability();
+    } else {
+      void this.refreshAiLauncherAvailability();
+    }
     const anchorRect = this._statusBarItem?.getBoundingClientRect();
     if (anchorRect) {
       this.showPresetScriptsMenuAtRect(anchorRect);
@@ -2031,6 +2069,106 @@ export default class TerminalPlugin extends Plugin {
     return () => {
       this._aiLauncherSnapshotListeners.delete(listener);
     };
+  }
+
+  onPresetScriptsChanged(listener: () => void): () => void {
+    this._presetScriptsListeners.add(listener);
+    return () => {
+      this._presetScriptsListeners.delete(listener);
+    };
+  }
+
+  private notifyPresetScriptsChanged(): void {
+    for (const listener of this._presetScriptsListeners) {
+      try {
+        listener();
+      } catch (error) {
+        errorLog('[TerminalPlugin] Preset script listener threw:', error);
+      }
+    }
+  }
+
+  private handleTerminalLauncherActivity(kind: 'command-submitted' | 'command-settled'): void {
+    this._aiLauncherCacheDirty = true;
+    if (kind === 'command-settled') {
+      this.scheduleOpenLauncherSurfaceRefresh(350);
+    }
+  }
+
+  private handleExternalLauncherActivity(): void {
+    this._aiLauncherCacheDirty = true;
+    this.scheduleOpenLauncherSurfaceRefresh(350);
+  }
+
+  private scheduleOpenLauncherSurfaceRefresh(delayMs = 350): void {
+    if (this._isUnloading || this._aiLauncherSnapshotListeners.size === 0) return;
+    if (this._aiLauncherAutoRefreshTimer !== null) {
+      window.clearTimeout(this._aiLauncherAutoRefreshTimer);
+    }
+    this._aiLauncherAutoRefreshTimer = window.setTimeout(() => {
+      this._aiLauncherAutoRefreshTimer = null;
+      void this.runOpenLauncherSurfaceRefresh();
+    }, delayMs);
+  }
+
+  private async runOpenLauncherSurfaceRefresh(): Promise<void> {
+    if (this._isUnloading || this._aiLauncherSnapshotListeners.size === 0) return;
+    if (this._aiLauncherAutoRefreshInFlight) {
+      this._aiLauncherAutoRefreshQueued = true;
+      return;
+    }
+
+    this._aiLauncherAutoRefreshInFlight = true;
+    this._aiLauncherCacheDirty = false;
+    try {
+      clearCommandVersionCache();
+      await this.refreshMissingLauncherEnvironmentAndAvailability();
+    } catch (error) {
+      errorLog('[TerminalPlugin] Auto-refresh of AI launcher status failed:', error);
+    } finally {
+      this._aiLauncherAutoRefreshInFlight = false;
+      if (
+        !this._isUnloading
+        && this._aiLauncherAutoRefreshQueued
+        && this._aiLauncherSnapshotListeners.size > 0
+      ) {
+        this._aiLauncherAutoRefreshQueued = false;
+        this.scheduleOpenLauncherSurfaceRefresh(350);
+      }
+    }
+  }
+
+  private hasMissingCatalogLauncher(): boolean {
+    return AI_LAUNCHER_CATALOG.some((entry) => {
+      if (!entry.detectCommand) return false;
+      const snapshot = this._aiLauncherSnapshots.get(entry.presetId);
+      return !snapshot || snapshot.readiness === 'not-installed';
+    });
+  }
+
+  private hasMissingNpmCatalogLauncher(): boolean {
+    return AI_LAUNCHER_CATALOG.some((entry) => {
+      if (!entry.detectCommand || !entry.npmPackage) return false;
+      const snapshot = this._aiLauncherSnapshots.get(entry.presetId);
+      return !snapshot || snapshot.readiness === 'not-installed';
+    });
+  }
+
+  private async refreshMissingLauncherEnvironmentAndAvailability(): Promise<void> {
+    if (this.hasMissingCatalogLauncher()) {
+      clearEnrichedShellEnvCache();
+      await getEnrichedShellEnv().catch((error) => {
+        errorLog('[TerminalPlugin] Enriched shell PATH probe failed:', error);
+        return null;
+      });
+      if (this.hasMissingNpmCatalogLauncher()) {
+        await this.refreshNodeRuntimeSnapshot({ force: true }).catch((error) => {
+          errorLog('[TerminalPlugin] Failed to refresh Node.js runtime status:', error);
+        });
+      }
+      clearCommandVersionCache();
+    }
+    await this.refreshAiLauncherAvailability();
   }
 
   /**
@@ -2335,6 +2473,7 @@ export default class TerminalPlugin extends Plugin {
     if (!entry?.detectCommand) return;
     const snapshot = this.getAiLauncherSnapshot(entry.presetId);
     if (snapshot?.installationIssue !== 'version-conflict') return;
+    let unsubscribe: () => void = () => {};
     const modal = new LauncherInstallationsModal(
       this.app,
       script.name || entry.presetId,
@@ -2343,7 +2482,15 @@ export default class TerminalPlugin extends Plugin {
         clearCommandVersionCache(entry.detectCommand);
         return await this.refreshAiLauncherSnapshot(entry);
       },
+      () => {
+        unsubscribe();
+      },
     );
+    unsubscribe = this.onAiLauncherSnapshotsChanged((presetId, next) => {
+      if (presetId === entry.presetId) {
+        modal.updateSnapshot(next);
+      }
+    });
     modal.open();
   }
 
@@ -2609,6 +2756,14 @@ export default class TerminalPlugin extends Plugin {
    * all flip back to "Ready" without the user having to reopen
    * anything.
    */
+  private async resolveTerminalViewForLeaf(leaf: WorkspaceLeaf): Promise<TerminalView | null> {
+    if (this.isTerminalView(leaf.view)) {
+      return leaf.view;
+    }
+    const loaded = await waitForTerminalView(leaf);
+    return loaded ?? this.getActiveTerminalView();
+  }
+
   private async runLauncherCommand(
     script: PresetScript,
     entry: AiLauncherCatalogEntry,
@@ -2616,17 +2771,19 @@ export default class TerminalPlugin extends Plugin {
     intent: 'install' | 'upgrade',
   ): Promise<void> {
     try {
-      await this.activateTerminalView(this.getLeafForNewTerminal());
-      const terminalView = this.getActiveTerminalView();
+      const targetLeaf = this.getLeafForNewTerminal();
+      await this.activateTerminalView(targetLeaf);
+      const terminalView = await this.resolveTerminalViewForLeaf(targetLeaf);
       if (!terminalView) {
         new Notice(t('notices.presetScript.terminalUnavailable'));
         return;
       }
 
+      const displayName = script.name?.trim() || entry.presetId;
       const terminal = await terminalView.waitForTerminalInstance();
       const title = intent === 'install'
-        ? t('settingsDetails.terminal.aiLauncherTitleInstall', { name: script.name || entry.presetId })
-        : t('settingsDetails.terminal.aiLauncherTitleUpdate', { name: script.name || entry.presetId });
+        ? t('settingsDetails.terminal.aiLauncherTitleInstall', { name: displayName })
+        : t('settingsDetails.terminal.aiLauncherTitleUpdate', { name: displayName });
       terminal.setTitle(title);
       this.updateLeafHeader(terminalView.leaf);
 
@@ -2634,7 +2791,7 @@ export default class TerminalPlugin extends Plugin {
 
       const normalized = this.normalizePresetScriptCommand(command);
       // Subscribe before dispatch so a fast command cannot finish before we start watching.
-      this.startUpgradeWatchdog(entry, before, intent, terminal);
+      this.startUpgradeWatchdog(entry, before, intent, terminal, displayName);
       terminal.write(normalized);
       this.focusTerminalView(terminalView, terminal);
     } catch (error) {
@@ -2645,18 +2802,33 @@ export default class TerminalPlugin extends Plugin {
   }
 
   /**
-   * Check the selected launcher immediately after shell command completion
-   * and every five seconds for shells without integration. Only an observed
-   * installed version can complete the monitor; registry failures or policy
-   * changes must not make an unchanged version appear successfully upgraded.
+   * Check the selected launcher immediately after shell command completion,
+   * shortly after a prompt returns on shells without OSC 133, and every five
+   * seconds as a fallback. Only an observed installed version can complete the
+   * monitor; registry failures or policy changes must not make an unchanged
+   * version appear successfully upgraded.
    */
-  private _upgradeWatchdogs = new Map<string, { timer: number; unsubscribe: () => void }>();
+  private _upgradeWatchdogs = new Map<string, { timer: number; promptTimer: number; unsubscribe: () => void }>();
+
+  private async refreshWatchdogEnvironment(entry: AiLauncherCatalogEntry): Promise<void> {
+    clearEnrichedShellEnvCache();
+    await getEnrichedShellEnv().catch((error) => {
+      errorLog('[TerminalPlugin] Enriched shell PATH probe failed:', error);
+      return null;
+    });
+    if (entry.npmPackage) {
+      await this.refreshNodeRuntimeSnapshot({ force: true }).catch((error) => {
+        errorLog('[TerminalPlugin] Failed to refresh Node.js runtime status:', error);
+      });
+    }
+  }
 
   private startUpgradeWatchdog(
     entry: AiLauncherCatalogEntry,
     before: AiLauncherStatusSnapshot | null,
     intent: 'install' | 'upgrade',
     terminal: TerminalInstance,
+    displayName: string = entry.presetId,
   ): void {
     if (!entry.detectCommand) return;
     const command = entry.detectCommand;
@@ -2664,21 +2836,30 @@ export default class TerminalPlugin extends Plugin {
     this.stopUpgradeWatchdog(entry.presetId);
 
     const POLL_INTERVAL_MS = 5_000;
+    const PROMPT_DEBOUNCE_MS = 250;
+    const PROMPT_STARTUP_GRACE_MS = 200;
     const TIMEOUT_MS = 10 * 60 * 1000;
     const startedAt = Date.now();
     const targetVersion = before?.latest ?? null;
     const versionBeforeUpgrade = before?.local ?? null;
-    const state: { timer: number; unsubscribe: () => void } = { timer: 0, unsubscribe: () => undefined };
+    const state: { timer: number; promptTimer: number; unsubscribe: () => void } = {
+      timer: 0,
+      promptTimer: 0,
+      unsubscribe: () => undefined,
+    };
     this._upgradeWatchdogs.set(entry.presetId, state);
     const isCurrent = (): boolean => this._upgradeWatchdogs.get(entry.presetId) === state;
     let checking = false;
     let checkAgain = false;
+    let probeCount = 0;
     let commandExitCode: number | null = null;
 
     const tick = async (): Promise<void> => {
       if (!isCurrent()) return;
       window.clearTimeout(state.timer);
       state.timer = 0;
+      window.clearTimeout(state.promptTimer);
+      state.promptTimer = 0;
       if (checking) {
         checkAgain = true;
         return;
@@ -2689,12 +2870,19 @@ export default class TerminalPlugin extends Plugin {
       }
       if (Date.now() - startedAt >= TIMEOUT_MS) {
         this.stopUpgradeWatchdog(entry.presetId);
-        new Notice(t('notices.presetScript.launcherUpdateCheckTimedOut', { name: entry.presetId }));
+        new Notice(t('notices.presetScript.launcherUpdateCheckTimedOut', { name: displayName }));
         return;
       }
 
       checking = true;
+      const shouldRefreshEnv =
+        probeCount > 0 && (intent === 'install' || before?.readiness === 'not-installed');
+      probeCount += 1;
       try {
+        if (shouldRefreshEnv) {
+          await this.refreshWatchdogEnvironment(entry);
+          if (!isCurrent()) return;
+        }
         // Reuse the opt-in registry cache; local upgrades only require a fresh executable probe.
         clearCommandVersionCache(command);
         const snapshot = await this.refreshAiLauncherSnapshot(entry);
@@ -2715,7 +2903,7 @@ export default class TerminalPlugin extends Plugin {
         this.stopUpgradeWatchdog(entry.presetId);
         const key = intent === 'install' ? 'notices.presetScript.launcherInstalled'
           : version !== before?.local ? 'notices.presetScript.launcherUpdated' : 'notices.presetScript.launcherOnLatest';
-        new Notice(t(key, { name: entry.presetId, version }));
+        new Notice(t(key, { name: displayName, version }));
       } catch (error) {
         if (isCurrent()) errorLog('[TerminalPlugin] Launcher update detection failed:', error);
       } finally {
@@ -2731,11 +2919,25 @@ export default class TerminalPlugin extends Plugin {
       }
     };
 
-    state.unsubscribe = terminal.onShellEvent((event) => {
+    const unsubscribeShell = terminal.onShellEvent((event) => {
       if (event.type !== 'command_end') return;
       commandExitCode = event.exitCode;
       void tick();
     });
+    const unsubscribePrompt = typeof terminal.onPromptDetected === 'function'
+      ? terminal.onPromptDetected(() => {
+          if (!isCurrent() || Date.now() - startedAt < PROMPT_STARTUP_GRACE_MS) return;
+          window.clearTimeout(state.promptTimer);
+          state.promptTimer = window.setTimeout(() => {
+            state.promptTimer = 0;
+            void tick();
+          }, PROMPT_DEBOUNCE_MS);
+        })
+      : () => {};
+    state.unsubscribe = () => {
+      unsubscribeShell();
+      unsubscribePrompt();
+    };
     void tick();
   }
 
@@ -2744,6 +2946,7 @@ export default class TerminalPlugin extends Plugin {
     if (!state) return;
     this._upgradeWatchdogs.delete(presetId);
     window.clearTimeout(state.timer);
+    window.clearTimeout(state.promptTimer);
     state.unsubscribe();
   }
 
@@ -2946,11 +3149,13 @@ export default class TerminalPlugin extends Plugin {
 
     let terminalView = this.getActiveTerminalView();
     if (normalizedScript.runInNewTerminal) {
-      await this.activateTerminalView(this.getLeafForNewTerminal());
-      terminalView = this.getActiveTerminalView();
+      const targetLeaf = this.getLeafForNewTerminal();
+      await this.activateTerminalView(targetLeaf);
+      terminalView = await this.resolveTerminalViewForLeaf(targetLeaf);
     } else if (normalizedScript.autoOpenTerminal && !terminalView) {
-      await this.activateTerminalView();
-      terminalView = this.getActiveTerminalView();
+      const targetLeaf = this.getLeafForNewTerminal();
+      await this.activateTerminalView(targetLeaf);
+      terminalView = await this.resolveTerminalViewForLeaf(targetLeaf);
     }
 
     if (!terminalView) {

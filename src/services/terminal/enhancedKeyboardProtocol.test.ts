@@ -6,7 +6,10 @@ import {
   EnhancedKeyboardProtocol,
   evaluateKeyboardDecision,
   formatPastedTerminalText,
+  hasNonTextOnlyClipboardFormats,
+  hasNonTextOnlyClipboardItems,
   type EnhancedKeyboardProtocolHandlers,
+  type KeyboardDecisionContext,
   type KeyboardEventLike,
 } from './enhancedKeyboardProtocol.ts';
 
@@ -32,7 +35,10 @@ function createKeyboardEvent(
   return event;
 }
 
-function createProtocolHarness(overrides: Partial<EnhancedKeyboardProtocolHandlers> = {}) {
+function createProtocolHarness(
+  overrides: Partial<EnhancedKeyboardProtocolHandlers> = {},
+  decisionContext: Partial<KeyboardDecisionContext> | (() => Partial<KeyboardDecisionContext>) = {},
+) {
   const queuedInput: string[] = [];
   const binaryWrites: Uint8Array[] = [];
   const insertedTexts: string[] = [];
@@ -86,7 +92,7 @@ function createProtocolHarness(overrides: Partial<EnhancedKeyboardProtocolHandle
   };
 
   return {
-    protocol: new EnhancedKeyboardProtocol(handlers),
+    protocol: new EnhancedKeyboardProtocol(handlers, decisionContext),
     queuedInput,
     binaryWrites,
     insertedTexts,
@@ -474,4 +480,245 @@ test('formatPastedTerminalText wraps content only when bracketed paste mode is e
     formatPastedTerminalText('line 1\nline 2', true),
     '\x1b[200~line 1\nline 2\x1b[201~'
   );
+});
+
+test('hasNonTextOnlyClipboardFormats distinguishes image/file-only payloads from text and rich-text copies', () => {
+  assert.equal(hasNonTextOnlyClipboardFormats(['text/plain']), false);
+  assert.equal(hasNonTextOnlyClipboardFormats(['text/plain', 'text/html']), false);
+  assert.equal(hasNonTextOnlyClipboardFormats(['image/png']), true);
+  assert.equal(hasNonTextOnlyClipboardFormats(['image/png', 'text/html']), true);
+  assert.equal(
+    hasNonTextOnlyClipboardFormats(['text/plain', 'text/html', 'image/png'], {
+      readPlainText: () => 'cell-1\tcell-2',
+    }),
+    false,
+  );
+  assert.equal(
+    hasNonTextOnlyClipboardFormats(['text/plain', 'image/png'], {
+      readPlainText: () => '',
+    }),
+    true,
+  );
+  assert.equal(
+    hasNonTextOnlyClipboardFormats([], {
+      hasNativeFilePayload: () => true,
+    }),
+    true,
+  );
+  assert.equal(hasNonTextOnlyClipboardFormats([]), false);
+  assert.equal(
+    hasNonTextOnlyClipboardItems([{ types: ['image/png'] }]),
+    true,
+  );
+  assert.equal(
+    hasNonTextOnlyClipboardItems([{ types: ['text/plain', 'image/png'] }]),
+    false,
+  );
+});
+
+test('evaluateKeyboardDecision resolves Greek and Cyrillic copy/paste shortcuts across keyboard modes', () => {
+  const greekCtrlC = createKeyboardEvent('ψ', { code: 'KeyC', ctrlKey: true });
+  const greekCtrlShiftC = createKeyboardEvent('Ψ', { code: 'KeyC', ctrlKey: true, shiftKey: true });
+  const cyrillicCtrlC = createKeyboardEvent('с', { code: 'KeyC', ctrlKey: true });
+  const greekCtrlV = createKeyboardEvent('ω', { code: 'KeyV', ctrlKey: true });
+  const greekCtrlShiftV = createKeyboardEvent('Ω', { code: 'KeyV', ctrlKey: true, shiftKey: true });
+  const cyrillicCtrlV = createKeyboardEvent('м', { code: 'KeyV', ctrlKey: true });
+
+  // Copy works on Greek/Cyrillic with selection for both Ctrl+C and Ctrl+Shift+C.
+  assert.deepEqual(evaluateKeyboardDecision(greekCtrlC, { hasSelection: true }), { type: 'copy-selection' });
+  assert.deepEqual(evaluateKeyboardDecision(greekCtrlShiftC, { hasSelection: true }), { type: 'copy-selection' });
+  assert.deepEqual(evaluateKeyboardDecision(cyrillicCtrlC, { hasSelection: true }), { type: 'copy-selection' });
+  assert.deepEqual(
+    evaluateKeyboardDecision(greekCtrlC, { hasSelection: true, shiftEnterMode: 'win32-input-mode' }),
+    { type: 'copy-selection' },
+  );
+
+  // Plain Ctrl+C without selection stays on xterm default SIGINT path even in modifyOtherKeys.
+  assert.deepEqual(
+    evaluateKeyboardDecision(greekCtrlC, { hasSelection: false, extendedKeyboardMode: 'modifyOtherKeys' }),
+    { type: 'allow-default' },
+  );
+
+  // Ctrl+Shift+C without selection encodes modifyOtherKeys with Latin 'C' (67), not Greek 'Ψ'.
+  assert.deepEqual(
+    evaluateKeyboardDecision(greekCtrlShiftC, { hasSelection: false, extendedKeyboardMode: 'modifyOtherKeys' }),
+    { type: 'send-input', data: '\x1b[27;6;67~' },
+  );
+
+  // Ctrl+Shift+V always pastes text across layouts and modes, even when clipboard has an image.
+  assert.deepEqual(
+    evaluateKeyboardDecision(createKeyboardEvent('V', { code: 'KeyV', ctrlKey: true, shiftKey: true }), {
+      hasSelection: false,
+      hasNonTextClipboard: true,
+      extendedKeyboardMode: 'modifyOtherKeys',
+    }),
+    { type: 'paste-from-clipboard' },
+  );
+  assert.deepEqual(
+    evaluateKeyboardDecision(greekCtrlShiftV, {
+      hasSelection: false,
+      hasNonTextClipboard: true,
+      extendedKeyboardMode: 'modifyOtherKeys',
+    }),
+    { type: 'paste-from-clipboard' },
+  );
+  assert.deepEqual(
+    evaluateKeyboardDecision(greekCtrlShiftV, {
+      hasSelection: false,
+      hasNonTextClipboard: true,
+      shiftEnterMode: 'win32-input-mode',
+    }),
+    { type: 'paste-from-clipboard' },
+  );
+
+  // Plain Ctrl+V pastes text when clipboard holds text on Greek/Cyrillic layouts.
+  assert.deepEqual(
+    evaluateKeyboardDecision(greekCtrlV, { hasSelection: false, hasNonTextClipboard: false }),
+    { type: 'paste-from-clipboard' },
+  );
+  assert.deepEqual(
+    evaluateKeyboardDecision(cyrillicCtrlV, { hasSelection: false, hasNonTextClipboard: false }),
+    { type: 'paste-from-clipboard' },
+  );
+
+  // Plain Ctrl+V passes through to the terminal when clipboard holds non-text image/file content.
+  const englishCtrlV = createKeyboardEvent('v', { code: 'KeyV', ctrlKey: true });
+  assert.deepEqual(
+    evaluateKeyboardDecision(englishCtrlV, { hasSelection: false, hasNonTextClipboard: true }),
+    { type: 'allow-default' },
+  );
+  assert.deepEqual(
+    evaluateKeyboardDecision(greekCtrlV, { hasSelection: false, hasNonTextClipboard: true }),
+    { type: 'allow-default' },
+  );
+  assert.deepEqual(
+    evaluateKeyboardDecision(englishCtrlV, {
+      hasSelection: false,
+      hasNonTextClipboard: true,
+      extendedKeyboardMode: 'modifyOtherKeys',
+    }),
+    { type: 'send-input', data: '\x1b[27;5;118~' },
+  );
+  assert.deepEqual(
+    evaluateKeyboardDecision(greekCtrlV, {
+      hasSelection: false,
+      hasNonTextClipboard: true,
+      extendedKeyboardMode: 'modifyOtherKeys',
+    }),
+    { type: 'send-input', data: '\x1b[27;5;118~' },
+  );
+  assert.deepEqual(
+    evaluateKeyboardDecision(greekCtrlV, {
+      hasSelection: false,
+      hasNonTextClipboard: true,
+      shiftEnterMode: 'win32-input-mode',
+    }),
+    { type: 'send-input', data: '\x1b[86;47;0;1;8;1_' },
+  );
+});
+
+test('evaluateKeyboardDecision allows Korean Ctrl+C/V shortcuts while preserving unmodified Hangul IME handling', () => {
+  const koreanCtrlC = createKeyboardEvent('ㅊ', { code: 'KeyC', ctrlKey: true });
+  const koreanCtrlV = createKeyboardEvent('ㅍ', { code: 'KeyV', ctrlKey: true });
+  const bareHangul = createKeyboardEvent('ㄱ', { code: 'KeyR' });
+
+  assert.deepEqual(evaluateKeyboardDecision(koreanCtrlC, { hasSelection: true }), { type: 'copy-selection' });
+  assert.deepEqual(evaluateKeyboardDecision(koreanCtrlV, { hasSelection: false }), { type: 'paste-from-clipboard' });
+  assert.deepEqual(
+    evaluateKeyboardDecision(bareHangul, { hasSelection: false, shiftEnterMode: 'win32-input-mode' }),
+    { type: 'allow-default' },
+  );
+});
+
+test('evaluateKeyboardDecision does not hijack AltGraph chords on KeyC or KeyV as copy or paste', () => {
+  const altGrC = createKeyboardEvent('ć', {
+    code: 'KeyC',
+    ctrlKey: true,
+    altKey: true,
+    getModifierState: (modifier) => modifier === 'AltGraph',
+  });
+  const altGrV = createKeyboardEvent('@', {
+    code: 'KeyV',
+    ctrlKey: true,
+    altKey: true,
+    getModifierState: (modifier) => modifier === 'AltGraph',
+  });
+
+  assert.deepEqual(evaluateKeyboardDecision(altGrC, { hasSelection: true }), { type: 'allow-default' });
+  assert.deepEqual(evaluateKeyboardDecision(altGrV, { hasSelection: false }), { type: 'allow-default' });
+});
+
+test('handleKeyboardEvent falls back to Ctrl+V terminal input when async clipboard read finds an image and no text', async () => {
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  const defaultHarness = createProtocolHarness({
+    async readClipboardText() {
+      return '';
+    },
+    async hasNonTextClipboardAsync() {
+      return true;
+    },
+  });
+  const greekCtrlV = createKeyboardEvent('ω', { code: 'KeyV', ctrlKey: true });
+  assert.equal(defaultHarness.protocol.handleKeyboardEvent(greekCtrlV), false);
+  await flush();
+  assert.deepEqual(defaultHarness.pastedTexts, []);
+  assert.deepEqual(defaultHarness.queuedInput, ['\x16']);
+
+  const extendedHarness = createProtocolHarness(
+    {
+      async readClipboardText() {
+        return '';
+      },
+      async hasNonTextClipboardAsync() {
+        return true;
+      },
+    },
+    { extendedKeyboardMode: 'modifyOtherKeys' },
+  );
+  assert.equal(extendedHarness.protocol.handleKeyboardEvent(greekCtrlV), false);
+  await flush();
+  assert.deepEqual(extendedHarness.queuedInput, ['\x1b[27;5;118~']);
+
+  const win32Harness = createProtocolHarness(
+    {
+      async readClipboardText() {
+        return '';
+      },
+      async hasNonTextClipboardAsync() {
+        return true;
+      },
+    },
+    { shiftEnterMode: 'win32-input-mode' },
+  );
+  assert.equal(win32Harness.protocol.handleKeyboardEvent(greekCtrlV), false);
+  await flush();
+  assert.deepEqual(win32Harness.queuedInput, ['\x1b[86;47;0;1;8;1_\x1b[86;47;0;0;8;1_']);
+
+  // Empty clipboard (no text and no image) must not inject a stray ^V.
+  const emptyHarness = createProtocolHarness({
+    async readClipboardText() {
+      return '';
+    },
+    async hasNonTextClipboardAsync() {
+      return false;
+    },
+  });
+  assert.equal(emptyHarness.protocol.handleKeyboardEvent(greekCtrlV), false);
+  await flush();
+  assert.deepEqual(emptyHarness.queuedInput, []);
+
+  // Ctrl+Shift+V is explicit text paste and never sends a raw Ctrl+V fallback.
+  const shiftPasteHarness = createProtocolHarness({
+    async readClipboardText() {
+      return '';
+    },
+    async hasNonTextClipboardAsync() {
+      return true;
+    },
+  });
+  const greekCtrlShiftV = createKeyboardEvent('Ω', { code: 'KeyV', ctrlKey: true, shiftKey: true });
+  assert.equal(shiftPasteHarness.protocol.handleKeyboardEvent(greekCtrlShiftV), false);
+  await flush();
+  assert.deepEqual(shiftPasteHarness.queuedInput, []);
 });

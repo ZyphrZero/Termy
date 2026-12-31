@@ -325,6 +325,11 @@ export interface TranslationKeys {
       aiLauncherCategoryCodingAgentDesc: string;
       aiLauncherCategoryWorkflow: string;
       aiLauncherCategoryWorkflowDesc: string;
+      presetScriptsSectionActiveCount: string;
+      presetScriptsWorkflowEnabledCount: string;
+      aiLauncherCollapsedUnavailableOrDisabled: string;
+      presetScriptsCollapsedDisabled: string;
+      presetScriptsDrawerCollapse: string;
       aiLauncherStatusReady: string;
       aiLauncherStatusNotInstalled: string;
       aiLauncherStatusUpdateAvailable: string;

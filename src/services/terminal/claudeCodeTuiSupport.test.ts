@@ -6,6 +6,7 @@ import {
   decodeOsc52Clipboard,
   decodeTmuxPassthroughOsc52Clipboard,
   encodeClaudeCodeExtendedKey,
+  resolveLatinShortcutKey,
   XTERM_JS_VERSION,
   XTVERSION_RESPONSE,
 } from './claudeCodeTuiSupport.ts';
@@ -81,4 +82,61 @@ test('encodeClaudeCodeExtendedKey emits modifyOtherKeys sequences', () => {
 
 test('XTVERSION_RESPONSE reports xterm.js to Claude Code', () => {
   assert.equal(XTVERSION_RESPONSE, `\x1bP>|xterm.js(${XTERM_JS_VERSION})\x1b\\`);
+});
+
+test('resolveLatinShortcutKey preserves Latin layout remaps and falls back to physical code for non-Latin layouts', () => {
+  assert.equal(resolveLatinShortcutKey({ key: 'c', code: 'KeyC' }), 'c');
+  assert.equal(resolveLatinShortcutKey({ key: 'V', code: 'KeyV' }), 'v');
+  // Dvorak: physical KeyC emits 'j', while 'c' lives on KeyI.
+  assert.equal(resolveLatinShortcutKey({ key: 'j', code: 'KeyC' }), 'j');
+  assert.equal(resolveLatinShortcutKey({ key: 'c', code: 'KeyI' }), 'c');
+  // Non-Latin layouts fall back to physical KeyA..KeyZ codes.
+  assert.equal(resolveLatinShortcutKey({ key: 'ω', code: 'KeyV' }), 'v');
+  assert.equal(resolveLatinShortcutKey({ key: 'Ψ', code: 'KeyC' }), 'c');
+  assert.equal(resolveLatinShortcutKey({ key: 'с', code: 'KeyC' }), 'c');
+  assert.equal(resolveLatinShortcutKey({ key: 'м', code: 'KeyV' }), 'v');
+  // Control-character key values fall back to physical code as well.
+  assert.equal(resolveLatinShortcutKey({ key: '\x16', code: 'KeyV' }), 'v');
+});
+
+test('encodeClaudeCodeExtendedKey resolves non-Latin layouts via physical code and ignores AltGraph', () => {
+  assert.equal(
+    encodeClaudeCodeExtendedKey({
+      type: 'keydown',
+      key: 'ω',
+      code: 'KeyV',
+      ctrlKey: true,
+      shiftKey: false,
+      altKey: false,
+      metaKey: false,
+    }, 'modifyOtherKeys'),
+    '\x1b[27;5;118~',
+  );
+
+  assert.equal(
+    encodeClaudeCodeExtendedKey({
+      type: 'keydown',
+      key: 'Ψ',
+      code: 'KeyC',
+      ctrlKey: true,
+      shiftKey: true,
+      altKey: false,
+      metaKey: false,
+    }, 'modifyOtherKeys'),
+    '\x1b[27;6;67~',
+  );
+
+  assert.equal(
+    encodeClaudeCodeExtendedKey({
+      type: 'keydown',
+      key: '@',
+      code: 'KeyQ',
+      ctrlKey: true,
+      shiftKey: false,
+      altKey: true,
+      metaKey: false,
+      getModifierState: (modifier) => modifier === 'AltGraph',
+    }, 'modifyOtherKeys'),
+    null,
+  );
 });

@@ -24,15 +24,17 @@ export class BinarySettingsRenderer {
 
   render(containerEl: HTMLElement): void {
     const setting = new Setting(containerEl)
-      .setName(t('settingsDetails.advanced.binaryManagement'))
-      .setDesc(t('settingsDetails.advanced.binaryManagementDesc'));
+      .setName(t('settingsDetails.advanced.binaryManagement'));
     setting.settingEl.addClass('termy-binary-setting');
     this.badgeEl = setting.nameEl.createSpan({
       cls: 'termy-binary-status is-checking',
       text: t('settingsDetails.advanced.binaryDownloadNowRunning'),
       attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' },
     });
-    this.detailEl = setting.descEl.createDiv({ cls: 'termy-binary-detail' });
+    this.detailEl = setting.descEl.createDiv({
+      cls: 'termy-binary-detail',
+      text: t('settingsDetails.advanced.binaryManagementDesc'),
+    });
     this.offlineEl = setting.descEl.createDiv({
       text: t('settingsDetails.advanced.binaryOfflineHint'),
     });
@@ -104,6 +106,7 @@ export class BinarySettingsRenderer {
       const progressText = this.getProgressText(status);
       this.badgeEl.setText(progressText ? `${stateText} · ${progressText}` : stateText);
       this.badgeEl.className = `termy-binary-status is-${busy ? 'checking' : status.state}`;
+      this.detailEl.hidden = false;
       this.detailEl.setText(status.installedVersion
         ? t('settingsDetails.advanced.binaryVersionInstalled', {
           installed: status.installedVersion, expected: status.expectedVersion,
@@ -144,6 +147,7 @@ export class BinarySettingsRenderer {
     this.badgeEl.setText(t('settingsDetails.advanced.binaryStatusUnavailable'));
     this.badgeEl.className = 'termy-binary-status is-unavailable';
     this.detailEl.setText('');
+    this.detailEl.hidden = true;
     this.errorEl.setText(error instanceof Error ? error.message : String(error));
     this.errorEl.hidden = false;
     this.downloadButton.setDisabled(true);

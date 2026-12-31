@@ -11,7 +11,14 @@ import type { ServerManager } from '@/services/server/serverManager';
 import type { PtyClient } from '@/services/server/ptyClient';
 import type { PtyConfig, ShellEvent, ShellEventSource } from '@/services/server/types';
 import type { DefaultShellOption } from './terminalService';
-import { EnhancedKeyboardProtocol, formatPastedTerminalText } from './enhancedKeyboardProtocol';
+import {
+  EnhancedKeyboardProtocol,
+  formatPastedTerminalText,
+  hasNonTextOnlyClipboardFormats,
+  hasNonTextOnlyClipboardItems,
+  isAltGraphModifier,
+  resolveLatinShortcutKey,
+} from './enhancedKeyboardProtocol';
 import {
   createSynchronizedOutputCompatibilityState,
   filterSynchronizedOutputScrollbackPurge,
@@ -35,7 +42,7 @@ import {
   extractPowerShellCwd,
   extractWslPromptCwd,
 } from './promptCwdParsers';
-import { shell } from 'electron';
+import { clipboard, shell } from 'electron';
 
 // xterm.js CSS (static import handled by esbuild)
 import '@xterm/xterm/css/xterm.css';
@@ -227,6 +234,9 @@ export class TerminalInstance {
 
   // Shell integration events
   private shellEventCallbacks = new Set<(event: ShellEvent) => void>();
+  private promptDetectedCallbacks = new Set<() => void>();
+  private sessionExitCallbacks = new Set<(code: number) => void>();
+  private commandSubmittedCallbacks = new Set<() => void>();
   private commandHistory: Array<{
     startTime: number;
     endTime: number;
@@ -435,7 +445,6 @@ export class TerminalInstance {
 
     const activeElement = container.ownerDocument.activeElement;
     const wasFocused = activeElement !== null
-      && activeElement.instanceOf(Node)
       && !!this.xterm.element?.contains(activeElement);
 
     this.disposeRenderer();
@@ -586,9 +595,12 @@ export class TerminalInstance {
         rawText,
         this.synchronizedOutputCompatibilityState,
       );
-      this.extractCwdFromOutput(filteredText);
+      const promptMatched = this.extractCwdFromOutput(filteredText);
       this.updateWin32InputMode(filteredText);
       this.xterm.write(filteredText);
+      if (promptMatched) {
+        this.notifyPromptDetected();
+      }
     });
     
     // Handle exit events (session-level)
@@ -596,6 +608,7 @@ export class TerminalInstance {
       this.sessionExited = true;
       debugLog('[Terminal] PTY 会话退出, code:', code);
       this.xterm.write(`\r\n\x1b[33m[会话已结束, 退出码: ${code}]\x1b[0m\r\n`);
+      this.notifySessionExit(code);
     });
     
     // Handle error events (session-level)
@@ -680,6 +693,7 @@ export class TerminalInstance {
         this.xterm.clearSelection();
       },
       readClipboardText: () => navigator.clipboard.readText(),
+      hasNonTextClipboardAsync: () => this.hasNonTextOnlyWebClipboard(),
       writeClipboardText: (text) => navigator.clipboard.writeText(text),
       insertText: (text) => {
         if (text) {
@@ -698,6 +712,7 @@ export class TerminalInstance {
       shiftEnterMode: this.win32InputModeEnabled ? 'win32-input-mode' : 'newline',
       extendedKeyboardMode: this.getClaudeCodeExtendedKeyboardMode(),
       isComposing: this.isComposing,
+      hasNonTextClipboard: () => this.hasNonTextOnlyElectronClipboard(),
     }));
 
     this.xterm.onData((data) => {
@@ -711,6 +726,42 @@ export class TerminalInstance {
     this.xterm.attachCustomKeyEventHandler((event: KeyboardEvent) => {
       return keyboardProtocol.handleKeyboardEvent(event);
     });
+  }
+
+  private hasNonTextOnlyElectronClipboard(): boolean {
+    try {
+      const electronClipboard = clipboard;
+      if (!electronClipboard?.availableFormats) {
+        return false;
+      }
+
+      const formats = electronClipboard.availableFormats();
+      return hasNonTextOnlyClipboardFormats(formats, {
+        readPlainText: () => (
+          typeof electronClipboard.readText === 'function'
+            ? electronClipboard.readText()
+            : ''
+        ),
+        hasNativeFilePayload: () => Boolean(
+          electronClipboard.has?.('FileNameW') || electronClipboard.has?.('public.file-url')
+        ),
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  private async hasNonTextOnlyWebClipboard(): Promise<boolean> {
+    try {
+      if (typeof navigator.clipboard?.read !== 'function') {
+        return false;
+      }
+
+      const items = await navigator.clipboard.read();
+      return hasNonTextOnlyClipboardItems(items);
+    } catch {
+      return false;
+    }
   }
 
   private setupClaudeCodeTuiHandlers(): void {
@@ -842,6 +893,9 @@ export class TerminalInstance {
 
     if (this.ptyClient && this.sessionId) {
       this.ptyClient.write(this.sessionId, merged);
+      if (/[\r\n]/.test(merged)) {
+        this.notifyCommandSubmitted();
+      }
     }
   }
 
@@ -984,6 +1038,9 @@ export class TerminalInstance {
     this.promptMarkers = [];
     this.commandMarkers = [];
     this.shellEventCallbacks.clear();
+    this.promptDetectedCallbacks.clear();
+    this.sessionExitCallbacks.clear();
+    this.commandSubmittedCallbacks.clear();
 
     // Unsubscribe from events
     this.disposePtyClientHandlers();
@@ -1104,17 +1161,20 @@ export class TerminalInstance {
   private setupKeyboardShortcuts(container: HTMLElement): void {
     this.addDomEventListener(container, 'keydown', (e: KeyboardEvent) => {
       const isCtrlOrCmd = e.ctrlKey || e.metaKey;
-      
+      const shortcutKey = !e.altKey && !isAltGraphModifier(e)
+        ? resolveLatinShortcutKey(e)
+        : null;
+
       // Ctrl+Shift+A: Select all
-      if (isCtrlOrCmd && e.shiftKey && e.key === 'A') {
+      if (isCtrlOrCmd && e.shiftKey && shortcutKey === 'a') {
         e.preventDefault();
         e.stopPropagation();
         this.xterm.selectAll();
         return;
       }
-      
+
       // Ctrl+F: Search
-      if (isCtrlOrCmd && e.key === 'f') {
+      if (isCtrlOrCmd && !e.shiftKey && shortcutKey === 'f') {
         e.preventDefault();
         e.stopPropagation();
         this.toggleSearch();
@@ -1798,6 +1858,61 @@ export class TerminalInstance {
   }
 
   /**
+   * Listen for prompt detections parsed from terminal output (covers shells
+   * without OSC 133 integration such as CMD, PowerShell, Git Bash, and WSL).
+   */
+  onPromptDetected(callback: () => void): () => void {
+    this.promptDetectedCallbacks.add(callback);
+    return () => { this.promptDetectedCallbacks.delete(callback); };
+  }
+
+  /**
+   * Listen for PTY session exits.
+   */
+  onSessionExit(callback: (code: number) => void): () => void {
+    this.sessionExitCallbacks.add(callback);
+    return () => { this.sessionExitCallbacks.delete(callback); };
+  }
+
+  /**
+   * Listen for newline-terminated command submissions written to the PTY.
+   */
+  onCommandSubmitted(callback: () => void): () => void {
+    this.commandSubmittedCallbacks.add(callback);
+    return () => { this.commandSubmittedCallbacks.delete(callback); };
+  }
+
+  private notifyPromptDetected(): void {
+    for (const callback of this.promptDetectedCallbacks) {
+      try {
+        callback();
+      } catch (error) {
+        errorLog('[Terminal] Prompt listener failed:', error);
+      }
+    }
+  }
+
+  private notifySessionExit(code: number): void {
+    for (const callback of this.sessionExitCallbacks) {
+      try {
+        callback(code);
+      } catch (error) {
+        errorLog('[Terminal] Session exit listener failed:', error);
+      }
+    }
+  }
+
+  private notifyCommandSubmitted(): void {
+    for (const callback of this.commandSubmittedCallbacks) {
+      try {
+        callback();
+      } catch (error) {
+        errorLog('[Terminal] Command submission listener failed:', error);
+      }
+    }
+  }
+
+  /**
    * Get command history
    */
   getCommandHistory(): Array<{
@@ -1904,6 +2019,9 @@ export class TerminalInstance {
   write(data: string): void {
     if (this.ptyClient && this.sessionId) {
       this.ptyClient.write(this.sessionId, data);
+      if (/[\r\n]/.test(data)) {
+        this.notifyCommandSubmitted();
+      }
     }
   }
 
@@ -1969,7 +2087,7 @@ export class TerminalInstance {
    * and finally the prompt-string parsers in `promptCwdParsers.ts`
    * for cmd / PowerShell / Git Bash / WSL.
    */
-  private extractCwdFromOutput(data: string): void {
+  private extractCwdFromOutput(data: string): boolean {
     // OSC 7 format (standard): \x1b]7;file://hostname/path\x07 or \x1b]7;file://hostname/path\x1b\\
     // eslint-disable-next-line no-control-regex -- Need to match ANSI control sequences
     const osc7Match = data.match(/\x1b\]7;file:\/\/[^/]*([^\x07\x1b]+)[\x07\x1b]/);
@@ -1978,7 +2096,7 @@ export class TerminalInstance {
         const path = decodeURIComponent(osc7Match[1]);
         this.currentCwd = path;
         debugLog('[Terminal CWD] OSC7 matched:', path);
-        return;
+        return true;
       } catch {
         // Ignore decode failures
       }
@@ -1990,7 +2108,7 @@ export class TerminalInstance {
     if (osc9Match) {
       this.currentCwd = osc9Match[1];
       debugLog('[Terminal CWD] OSC9 matched:', this.currentCwd);
-      return;
+      return true;
     }
 
     // OSC 0 (Git Bash window title): \x1b]0;MINGW64:/path\x07
@@ -1998,7 +2116,7 @@ export class TerminalInstance {
     if (gitBashWindowTitleCwd) {
       this.currentCwd = gitBashWindowTitleCwd;
       debugLog('[Terminal CWD] OSC0 (Git Bash) matched:', gitBashWindowTitleCwd);
-      return;
+      return true;
     }
 
     // Prompt parsing (fallback for shells that do not emit OSC sequences).
@@ -2009,28 +2127,31 @@ export class TerminalInstance {
     if (psCwd) {
       this.currentCwd = psCwd;
       debugLog('[Terminal CWD] PowerShell prompt matched:', psCwd);
-      return;
+      return true;
     }
 
     const cmdCwd = extractCmdCwd(cleanData);
     if (cmdCwd) {
       this.currentCwd = cmdCwd;
       debugLog('[Terminal CWD] CMD prompt matched:', cmdCwd);
-      return;
+      return true;
     }
 
     const gitBashCwd = extractGitBashPromptCwd(cleanData, getHomeDir());
     if (gitBashCwd) {
       this.currentCwd = gitBashCwd;
       debugLog('[Terminal CWD] Git Bash prompt matched:', gitBashCwd);
-      return;
+      return true;
     }
 
     const wslCwd = extractWslPromptCwd(cleanData);
     if (wslCwd) {
       this.currentCwd = wslCwd;
       debugLog('[Terminal CWD] WSL prompt matched:', wslCwd);
+      return true;
     }
+
+    return false;
   }
 
   /**

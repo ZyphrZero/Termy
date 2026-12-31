@@ -196,6 +196,9 @@ export const PI_LAUNCH_COMMAND =
 export const DSH_TUI_LAUNCH_COMMAND =
   'dsh-tui';
 
+export const ANTIGRAVITY_LAUNCH_COMMAND =
+  'agy';
+
 const CONTEXT_AWARE_PRESET_SCRIPT_IDS = new Set(['claude-code', 'codex', 'opencode']);
 
 export function isContextAwarePresetScript(script: Pick<PresetScript, 'id'>): boolean {
@@ -312,6 +315,25 @@ export const DEFAULT_PRESET_SCRIPTS: PresetScript[] = [
       },
     ],
     terminalTitle: 'dsh-TUI',
+    showInStatusBar: true,
+    showInCommandPalette: true,
+    autoOpenTerminal: true,
+    runInNewTerminal: false,
+  },
+  {
+    id: 'antigravity',
+    name: 'Antigravity CLI',
+    icon: 'antigravity',
+    actions: [
+      {
+        id: 'action-antigravity',
+        type: 'terminal-command',
+        value: ANTIGRAVITY_LAUNCH_COMMAND,
+        enabled: true,
+        note: 'Launch Antigravity CLI in the current vault',
+      },
+    ],
+    terminalTitle: 'Antigravity',
     showInStatusBar: true,
     showInCommandPalette: true,
     autoOpenTerminal: true,

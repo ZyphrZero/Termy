@@ -95,10 +95,41 @@ function extractOscPayload(data: string, command: number): string | null {
 export interface ExtendedKeyboardEventLike {
   type: string;
   key: string;
+  code?: string;
   ctrlKey: boolean;
   shiftKey: boolean;
   altKey: boolean;
   metaKey: boolean;
+  getModifierState?: (key: string) => boolean;
+}
+
+export function isAltGraphModifier(
+  event: { getModifierState?: (key: string) => boolean },
+): boolean {
+  return event.getModifierState?.('AltGraph') === true;
+}
+
+/**
+ * Resolve a shortcut letter in a layout-aware way: prefer printable ASCII
+ * `event.key` (preserving Latin layout remaps such as Dvorak/AZERTY), and
+ * fall back to physical `event.code` (`KeyA`..`KeyZ`) for non-Latin layouts
+ * (e.g. Greek, Cyrillic, Korean) or control/unidentified key values.
+ */
+export function resolveLatinShortcutKey(
+  event: { key: string; code?: string },
+): string | null {
+  if (event.key.length === 1) {
+    const codePoint = event.key.codePointAt(0);
+    if (codePoint !== undefined && codePoint >= 0x20 && codePoint <= 0x7e) {
+      return event.key.toLowerCase();
+    }
+  }
+
+  if (event.code && /^Key[A-Z]$/.test(event.code)) {
+    return event.code.slice(3).toLowerCase();
+  }
+
+  return null;
 }
 
 export function encodeClaudeCodeExtendedKey(
@@ -118,6 +149,10 @@ export function encodeClaudeCodeExtendedKey(
 }
 
 function shouldEncodeExtendedKey(event: ExtendedKeyboardEventLike): boolean {
+  if (isAltGraphModifier(event)) {
+    return false;
+  }
+
   if (event.key === 'Enter') {
     return event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
   }
@@ -126,7 +161,7 @@ function shouldEncodeExtendedKey(event: ExtendedKeyboardEventLike): boolean {
     return event.ctrlKey || event.shiftKey || event.altKey || event.metaKey;
   }
 
-  return event.key.length === 1 && (event.ctrlKey || event.altKey || event.metaKey);
+  return (event.ctrlKey || event.altKey || event.metaKey) && getExtendedKeyCode(event) !== null;
 }
 
 function getExtendedKeyCode(event: ExtendedKeyboardEventLike): number | null {
@@ -142,12 +177,29 @@ function getExtendedKeyCode(event: ExtendedKeyboardEventLike): number | null {
     case ' ':
     case 'Spacebar':
       return 32;
-    default:
-      if (event.key.length !== 1) {
-        return null;
+    default: {
+      if (event.key.length === 1) {
+        const codePoint = event.key.codePointAt(0);
+        if (codePoint !== undefined && codePoint >= 0x20 && codePoint <= 0x7e) {
+          return codePoint;
+        }
       }
 
-      return event.key.codePointAt(0) ?? null;
+      if (event.code && /^Key[A-Z]$/.test(event.code)) {
+        const letter = event.code.slice(3);
+        return (event.shiftKey ? letter : letter.toLowerCase()).charCodeAt(0);
+      }
+
+      if (event.code && /^Digit[0-9]$/.test(event.code) && !event.shiftKey) {
+        return event.code.charCodeAt(5);
+      }
+
+      if (event.key.length === 1) {
+        return event.key.codePointAt(0) ?? null;
+      }
+
+      return null;
+    }
   }
 }
 

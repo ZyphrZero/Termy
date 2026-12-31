@@ -40,6 +40,8 @@ export interface DefaultShellOption {
   selected: boolean;
 }
 
+export type TerminalActivityKind = 'command-submitted' | 'command-settled';
+
 // Start preloading immediately
 void preloadTerminalInstance().catch((error) => {
   errorLog('[TerminalService] 预加载 TerminalInstance 失败:', error);
@@ -56,6 +58,7 @@ export class TerminalService {
   private serverManager: ServerManager;
   private getTerminalEnvironment: () => Record<string, string>;
   private saveSettings: () => Promise<void>;
+  private onTerminalActivity: (kind: TerminalActivityKind) => void;
   
   // Terminal instance registry
   private terminals: Map<string, TerminalInstance> = new Map();
@@ -71,12 +74,14 @@ export class TerminalService {
     serverManager: ServerManager,
     getTerminalEnvironment: () => Record<string, string> = () => ({}),
     saveSettings: () => Promise<void> = () => Promise.resolve(),
+    onTerminalActivity: (kind: TerminalActivityKind) => void = () => {},
   ) {
     this.app = app;
     this.settings = settings;
     this.serverManager = serverManager;
     this.getTerminalEnvironment = getTerminalEnvironment;
     this.saveSettings = saveSettings;
+    this.onTerminalActivity = onTerminalActivity;
     
     // Listen for server events
     this.setupServerEventHandlers();
@@ -261,6 +266,20 @@ export class TerminalService {
       if (options.title !== undefined) terminal.setTitle(options.title);
       // Register before initialization so unload can also destroy an in-flight launch.
       this.terminals.set(terminal.id, terminal);
+      terminal.onCommandSubmitted?.(() => {
+        this.onTerminalActivity('command-submitted');
+      });
+      terminal.onShellEvent?.((event) => {
+        if (event.type === 'command_end' || event.type === 'prompt_start') {
+          this.onTerminalActivity('command-settled');
+        }
+      });
+      terminal.onPromptDetected?.(() => {
+        this.onTerminalActivity('command-settled');
+      });
+      terminal.onSessionExit?.(() => {
+        this.onTerminalActivity('command-settled');
+      });
       
       // Initialize the terminal through ServerManager
       await terminal.initializeWithServerManager(this.serverManager);
@@ -334,6 +353,9 @@ export class TerminalService {
         errorLog(`[TerminalService] 销毁终端 ${id} 失败:`, error);
       } finally {
         this.terminals.delete(id);
+        if (!this.isShuttingDown) {
+          this.onTerminalActivity('command-settled');
+        }
         
         // Stop the server if this was the last terminal
         if (this.terminals.size === 0 && !this.isShuttingDown && this.pendingTerminalCreations === 0) {

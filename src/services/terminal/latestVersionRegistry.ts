@@ -1,6 +1,6 @@
 /**
  * Look up the *latest published* version of an AI launcher CLI from its
- * upstream registry (npm or GitHub Releases).
+ * upstream registry (npm, GitHub Releases, or official release feeds).
  *
  * Termy treats this as an *opt-in* feature gated by the
  * `checkAiLauncherUpdates` setting. Without that opt-in we do NOT touch
@@ -79,7 +79,9 @@ export async function fetchLatestVersion(
 
   const result = registry.kind === 'npm'
     ? await fetchNpmLatest(registry.package)
-    : await fetchGithubReleaseLatest(registry.repo);
+    : registry.kind === 'github-release'
+      ? await fetchGithubReleaseLatest(registry.repo)
+      : await fetchAntigravityCliLatest();
 
   cache.set(cacheKey, { result, expiresAt: Date.now() + LATEST_VERSION_CACHE_TTL_MS });
   return result;
@@ -94,7 +96,9 @@ export function clearLatestVersionCache(): void {
 }
 
 function describeRegistry(registry: LatestVersionRegistry): string {
-  return registry.kind === 'npm' ? `npm:${registry.package}` : `gh:${registry.repo}`;
+  if (registry.kind === 'npm') return `npm:${registry.package}`;
+  if (registry.kind === 'github-release') return `gh:${registry.repo}`;
+  return 'antigravity:cli';
 }
 
 async function fetchNpmLatest(packageName: string): Promise<LatestVersionLookupResult> {
@@ -135,6 +139,24 @@ async function fetchGithubReleaseLatest(repo: string): Promise<LatestVersionLook
   // output (which never carries a leading "v").
   const trimmed = tag.replace(/^v/, '');
   return { version: trimmed };
+}
+
+async function fetchAntigravityCliLatest(): Promise<LatestVersionLookupResult> {
+  const url = new URL('https://antigravity.google/api/releases.json');
+  const json = await fetchJson(url, {
+    Accept: 'application/json',
+    'User-Agent': 'termy-obsidian-plugin',
+  });
+  if (!json) {
+    return { version: null, error: 'Antigravity releases request failed or timed out' };
+  }
+  const latest = isRecord(json.latest) ? json.latest : undefined;
+  const cli = latest && isRecord(latest.cli) ? latest.cli : undefined;
+  const version = cli?.version;
+  if (typeof version === 'string' && version.length > 0) {
+    return { version: version.replace(/^v/, '') };
+  }
+  return { version: null, error: 'Antigravity releases response missing latest.cli.version' };
 }
 
 function fetchJson(

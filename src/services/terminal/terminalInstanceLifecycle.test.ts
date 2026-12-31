@@ -14,16 +14,21 @@ type RuntimeTerminal = {
   resetSessionProtocolState(): void;
   setupPtyClientHandlers(): void;
   onShellEvent(callback: (event: ShellEvent) => void): () => void;
+  onPromptDetected(callback: () => void): () => void;
+  onSessionExit(callback: (code: number) => void): () => void;
   handleShellEvent(event: ShellEvent): void;
   shellEventCallbacks: Set<(event: ShellEvent) => void>;
+  promptDetectedCallbacks: Set<() => void>;
+  sessionExitCallbacks: Set<(code: number) => void>;
   sessionId: string;
   xterm: { write(data: string): void; registerMarker?(): undefined };
   ptyClient: {
     isConnected(): boolean;
-    onSessionOutput(): () => void;
+    onSessionOutput(id: string, callback: (data: Uint8Array) => void): () => void;
     onSessionExit(id: string, callback: (code: number) => void): () => void;
     onSessionError(): () => void;
     onSessionShellEvent(): () => void;
+    destroySession?: (id: string) => void;
   };
 };
 
@@ -35,7 +40,7 @@ const terminalConstructor = (async () => {
   const output = { exports: {} as { TerminalInstance: new () => RuntimeTerminal } };
   const nodeRequire = createRequire(import.meta.url);
   runInNewContext(result.outputFiles[0].text, {
-    module: output, exports: output.exports, process, console,
+    module: output, exports: output.exports, process, console, TextDecoder,
     require: (id: string) => {
       if (id === 'obsidian') return { Notice: class {} };
       if (id === 'electron') return {};
@@ -126,4 +131,48 @@ test('destroy while waiting for the server prevents a late PTY initialization', 
   terminal.destroy();
   release();
   await initialization;
+});
+
+test('prompt detection and session exit notify subscribers and release on unsubscribe or destroy', async () => {
+  const Constructor = await terminalConstructor;
+  const terminal = new Constructor();
+  let emitOutput!: (data: Uint8Array) => void;
+  let emitExit!: (code: number) => void;
+  terminal.xterm = { write: () => {} };
+  terminal.sessionId = 'session-example';
+  terminal.ptyClient = {
+    isConnected: () => true,
+    onSessionOutput: (_id, callback) => { emitOutput = callback; return () => {}; },
+    onSessionExit: (_id, callback) => { emitExit = callback; return () => {}; },
+    onSessionError: () => () => {},
+    onSessionShellEvent: () => () => {},
+    destroySession: () => {},
+  };
+  terminal.setupPtyClientHandlers();
+
+  let prompts = 0;
+  const exitCodes: number[] = [];
+  const offPrompt = terminal.onPromptDetected(() => { prompts += 1; });
+  const offExit = terminal.onSessionExit((code) => { exitCodes.push(code); });
+
+  emitOutput(new TextEncoder().encode('installing package...\r\n'));
+  assert.equal(prompts, 0);
+  emitOutput(new TextEncoder().encode('PS C:\\example-vault> '));
+  assert.equal(prompts, 1);
+
+  offPrompt();
+  emitOutput(new TextEncoder().encode('C:\\example-vault>'));
+  assert.equal(prompts, 1);
+
+  emitExit(0);
+  assert.deepEqual(exitCodes, [0]);
+  offExit();
+  emitExit(1);
+  assert.deepEqual(exitCodes, [0]);
+
+  terminal.onPromptDetected(() => {});
+  terminal.onSessionExit(() => {});
+  terminal.destroy();
+  assert.equal(terminal.promptDetectedCallbacks.size, 0);
+  assert.equal(terminal.sessionExitCallbacks.size, 0);
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  ANTIGRAVITY_LAUNCH_COMMAND,
   CODEX_LAUNCH_COMMAND,
   DEFAULT_PRESET_SCRIPTS,
   DEFAULT_TERMINAL_SETTINGS,
@@ -56,10 +57,23 @@ test('dsh-TUI built-in launcher invokes the upstream `dsh-tui` CLI', () => {
   assert.equal(dshTui?.icon, 'dsh-tui');
 });
 
+test('Antigravity CLI built-in launcher invokes the upstream `agy` CLI', () => {
+  const antigravity = DEFAULT_PRESET_SCRIPTS.find((script) => script.id === 'antigravity');
+  const launchAction = antigravity?.actions.find((action) => action.id === 'action-antigravity');
+
+  assert.equal(ANTIGRAVITY_LAUNCH_COMMAND, 'agy');
+  assert.equal(launchAction?.value, ANTIGRAVITY_LAUNCH_COMMAND);
+  assert.equal(antigravity?.name, 'Antigravity CLI');
+  assert.equal(antigravity?.icon, 'antigravity');
+  assert.equal(antigravity?.terminalTitle, 'Antigravity');
+  assert.equal(antigravity?.showInStatusBar, true);
+  assert.equal(antigravity?.showInCommandPalette, true);
+});
+
 test('built-in workflow order keeps the built-in AI launchers', () => {
   assert.deepEqual(
     DEFAULT_PRESET_SCRIPTS.map((script) => script.id),
-    ['claude-code', 'codex', 'opencode', 'hermes', 'pi', 'dsh-tui'],
+    ['claude-code', 'codex', 'opencode', 'hermes', 'pi', 'dsh-tui', 'antigravity'],
   );
 
   assert.equal(DEFAULT_PRESET_SCRIPTS[4]?.id, 'pi');

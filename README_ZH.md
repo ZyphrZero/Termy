@@ -54,7 +54,7 @@ Termy 不是“把一个终端嵌进 Obsidian”这么简单，它更像是把�
 - 在同一个工作流中组合终端命令、Obsidian 命令和外部链接。
 - 从状态栏菜单、命令面板或自动注册的工作流命令启动。
 - 为每个工作流控制是否显示在状态栏、是否自动打开终端、是否每次新建终端实例，以及是否重命名目标标签页。
-- 内置 Claude Code、Codex CLI、OpenCode、Gemini CLI、Hermes、Pi 和 dsh-TUI 启动器，开箱即可接入常用 AI CLI。
+- 内置 Claude Code、Codex CLI、OpenCode、Gemini CLI、Hermes、Pi、dsh-TUI 和 Antigravity CLI 启动器，开箱即可接入常用 AI CLI。
 
 ### Obsidian 感知交互
 
@@ -81,7 +81,7 @@ Termy 不是“把一个终端嵌进 Obsidian”这么简单，它更像是把�
 - Termy 会启动本地 WebSocket 连接，用于 PTY 后端和可选 IDE bridge。这些连接仅用于本地终端传输和编辑器上下文接力。
 - Termy 还会在 `127.0.0.1` 启动仅限本机的 dsh-TUI IDE selection bridge，并在 `~/.dsh-tui/ide` 写入带认证信息的发现锁文件；该选区通道不会发送到网络。
 - 上下文感知的 AI 启动器可以把活动笔记路径、选区、编辑器上下文以及 vault/workspace 路径传递给本地 CLI 工具。Codex 集成会在 vault 内写入本地 helper skill：`.agents/skills/termy-obsidian-context/`。
-- 可选：开启“检查 AI 启动器更新”后，Termy 会查询 `https://registry.npmjs.org` 上的 Claude Code、Codex CLI、Pi 和 dsh-TUI 最新版本，以及 `https://api.github.com` 上的 OpenCode 和 Hermes 最新版本。此设置默认关闭，离线模式下也不会执行更新检查。
+- 可选：开启“检查 AI 启动器更新”后，Termy 会查询 `https://registry.npmjs.org` 上的 Claude Code、Codex CLI、Pi 和 dsh-TUI 最新版本，`https://api.github.com` 上的 OpenCode 和 Hermes 最新版本，以及 `https://antigravity.google/api/releases.json` 上的 Antigravity CLI 最新版本。此设置默认关闭，离线模式下也不会执行更新检查。
 
 ### 外观与体验
 

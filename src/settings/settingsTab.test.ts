@@ -31,6 +31,7 @@ class Element {
 }
 
 class Control<T> {
+  readonly inputEl = new Element();
   value?: T;
   change?: (value: T) => void;
   setValue(value: T): this { this.value = value; return this; }
@@ -60,10 +61,10 @@ async function fixture() {
     readonly settingEl: Element;
     name = '';
     text?: Control<string>;
-    constructor(container: Element) { this.settingEl = container.createDiv(); rows.push(this); }
+    constructor(container: Element) { this.settingEl = container.createDiv({ cls: 'setting-item' }); rows.push(this); }
     setName(name: string): this { this.name = name; return this; }
     setDesc(): this { return this; }
-    setHeading(): this { return this; }
+    setHeading(): this { this.settingEl.addClass('setting-item-heading'); return this; }
     addText(callback: (control: Control<string>) => unknown): this {
       this.text = new Control<string>(); callback(this.text); return this;
     }
@@ -83,7 +84,24 @@ async function fixture() {
     return value as string;
   };
   const plugin = {
-    settings: { presetScripts: [{ name: 'Example workflow' }], shellType: 'bash', shellArgs: [], autoEnterVaultDirectory: true },
+    settings: {
+      presetScripts: [{ name: 'Example workflow' }],
+      shellType: 'bash',
+      shellArgs: [],
+      autoEnterVaultDirectory: true,
+      newInstanceBehavior: 'newTab',
+      createInstanceNearExistingOnes: false,
+      focusNewInstance: true,
+      lockNewInstance: false,
+      scrollback: 5000,
+      visibility: {
+        showInCommandPalette: true,
+        showInRibbon: true,
+        showInNewTab: true,
+        showInStatusBar: true,
+      },
+      enableDebugLog: false,
+    },
     saveSettings: () => { saves += 1; return Promise.resolve(); },
     getServerManager: () => { throw new Error('Indexing must not start the backend'); },
     warmRuntimeAndLaunchers: () => { throw new Error('Indexing must not probe CLIs'); },
@@ -130,11 +148,19 @@ function sections(tab: TerminalSettingTab): SettingDefinitionRender[] {
 test('settings indexing is pure and includes localized control names and workflow names', async () => {
   const f = await fixture();
   const definitions = sections(f.tab);
-  assert.equal(definitions.length, 9);
+  assert.equal(definitions.length, 8);
   assert.equal(definitions[0].searchable, false);
   assert.ok(definitions.slice(1).every(item => item.name && item.aliases?.length));
   const terms = definitions.flatMap(item => [item.name, ...(item.aliases ?? [])]);
-  for (const name of [en.settingsDetails.terminal.defaultShell, 'Node.js runtime', 'Font size', 'Offline mode', 'Example workflow']) {
+  for (const name of [
+    en.settingsDetails.terminal.defaultShell,
+    en.settingsDetails.terminal.behaviorSettings,
+    en.settingsDetails.terminal.scrollback,
+    'Node.js runtime',
+    'Font size',
+    'Offline mode',
+    'Example workflow',
+  ]) {
     assert.ok(terms.includes(name), `Settings search must find ${name}`);
   }
   assert.equal(f.presets.length, 0);
@@ -162,7 +188,7 @@ test('a declarative shell section preserves the existing control and save behavi
 test('legacy and declarative settings dispatch the same sections in the same order', async () => {
   const f = await fixture();
   const renderer = Reflect.get(f.tab, 'terminalRenderer') as TerminalSettingsRenderer;
-  for (const name of ['Shell', 'InstanceBehavior', 'NodeRuntime', 'Display', 'Behavior', 'ServerConnection', 'Visibility']) {
+  for (const name of ['Shell', 'InstanceBehavior', 'NodeRuntime', 'Display', 'ServerConnection', 'Visibility']) {
     Reflect.set(renderer, `render${name}Settings`, () => f.rendered.push(name));
   }
   f.tab.display();
@@ -172,7 +198,7 @@ test('legacy and declarative settings dispatch the same sections in the same ord
     definition.render({ settingEl: new Element() } as unknown as Setting, undefined!);
   }
   assert.deepEqual(f.rendered, legacy);
-  assert.equal(legacy.length, 8);
+  assert.equal(legacy.length, 7);
 });
 
 test('declarative teardown and tab hide release workflow subscriptions once', async () => {
@@ -205,4 +231,46 @@ test('appearance refresh searches the entire tab after other sections render', a
   const refresh = Reflect.get(renderer, 'updateBackgroundImageSettingsVisibility') as () => void;
   refresh.call(renderer);
   assert.equal(searches, 1, 'Background-image controls must be located from the tab, not the last rendered section');
+});
+
+test('rendered sections place headings above tinted settings cards with one root child per declarative row', async () => {
+  const f = await fixture();
+  const shell = sections(f.tab).find(item => item.name === en.settingsDetails.terminal.shellSettings);
+  assert.ok(shell);
+  const shellHost = new Element();
+  shell.render({ settingEl: shellHost } as unknown as Setting, undefined!);
+  assert.equal(shellHost.children.length, 1);
+  const shellGroup = shellHost.children[0];
+  assert.equal(shellGroup.classes.has('terminal-settings-group'), true);
+  assert.equal(shellGroup.children.length, 2);
+  assert.equal(shellGroup.children[0].classes.has('setting-item-heading'), true);
+  assert.equal(shellGroup.children[1].classes.has('settings-card'), true);
+  assert.equal(shellGroup.children[1].children.length, 3);
+
+  const instanceBehavior = sections(f.tab).find(item => item.name === en.settingsDetails.terminal.instanceBehavior);
+  assert.ok(instanceBehavior);
+  const instanceHost = new Element();
+  instanceBehavior.render({ settingEl: instanceHost } as unknown as Setting, undefined!);
+  assert.equal(instanceHost.children.length, 1);
+  const instanceGroup = instanceHost.children[0];
+  assert.equal(instanceGroup.classes.has('terminal-settings-group'), true);
+  assert.equal(instanceGroup.children[0].classes.has('setting-item-heading'), true);
+  const instanceCard = instanceGroup.children[1];
+  assert.equal(instanceCard.classes.has('settings-card'), true);
+  assert.equal(instanceCard.children.length, 5);
+  assert.ok(instanceCard.children.every(child => child.classes.has('setting-item')));
+
+  const visibility = sections(f.tab).find(item => item.name === en.visibility.visibilitySettings);
+  assert.ok(visibility);
+  const visibilityHost = new Element();
+  visibility.render({ settingEl: visibilityHost } as unknown as Setting, undefined!);
+  assert.equal(visibilityHost.children.length, 1);
+  const visibilityGroup = visibilityHost.children[0];
+  assert.equal(visibilityGroup.classes.has('terminal-settings-group'), true);
+  assert.equal(visibilityGroup.children.length, 2);
+  assert.equal(visibilityGroup.children[0].classes.has('setting-item-heading'), true);
+  const visibilityCard = visibilityGroup.children[1];
+  assert.equal(visibilityCard.classes.has('settings-card'), true);
+  assert.equal(visibilityCard.children.length, 5);
+  assert.ok(visibilityCard.children.every(child => child.classes.has('setting-item')));
 });

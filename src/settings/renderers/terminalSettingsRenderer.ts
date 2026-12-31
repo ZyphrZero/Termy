@@ -207,7 +207,14 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
       },
       {
         name: t('settingsDetails.terminal.instanceBehavior'),
-        aliases: terminalNames('newInstanceLayout', 'createNearExisting', 'focusNewInstance', 'lockNewInstance'),
+        aliases: terminalNames(
+          'newInstanceLayout',
+          'createNearExisting',
+          'focusNewInstance',
+          'lockNewInstance',
+          'behaviorSettings',
+          'scrollback',
+        ),
         render: el => this.renderInstanceBehaviorSettings(el),
       },
       {
@@ -241,11 +248,6 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
         dispose: () => this.disposeRendererChangeSubscriptions(),
       },
       {
-        name: t('settingsDetails.terminal.behaviorSettings'),
-        aliases: terminalNames('scrollback'),
-        render: el => this.renderBehaviorSettings(el),
-      },
-      {
         name: t('settingsDetails.advanced.serverConnection'),
         aliases: advancedNames('binaryDownloadSource', 'binaryManagement', 'offlineMode', 'resetToDefaults'),
         render: el => this.renderServerConnectionSettings(el),
@@ -270,11 +272,13 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
    * Render Shell program settings
    */
   private renderShellSettings(containerEl: HTMLElement): void {
-    const shellCard = containerEl.createDiv({ cls: 'settings-card' });
+    const groupEl = containerEl.createDiv({ cls: 'terminal-settings-group' });
 
-    new Setting(shellCard)
+    new Setting(groupEl)
       .setName(t('settingsDetails.terminal.shellSettings'))
       .setHeading();
+
+    const shellCard = groupEl.createDiv({ cls: 'settings-card' });
 
     // Default Shell program selection
     const currentShell = getCurrentPlatformShell(this.context.plugin.settings);
@@ -371,26 +375,24 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
   }
 
   private renderNodeRuntimeSettings(containerEl: HTMLElement): void {
-    const runtimeCard = containerEl.createDiv({ cls: 'settings-card node-runtime-settings-card' });
+    const groupEl = containerEl.createDiv({ cls: 'terminal-settings-group' });
 
-    const header = runtimeCard.createDiv({ cls: 'node-runtime-header' });
-    const headerText = header.createDiv({ cls: 'node-runtime-header-text' });
-    headerText.createDiv({
-      cls: 'node-runtime-title',
-      text: t('settingsDetails.terminal.nodeRuntimeSettings'),
-    });
-    headerText.createDiv({
-      cls: 'node-runtime-desc',
-      text: t('settingsDetails.terminal.nodeRuntimeSettingsDesc'),
-    });
+    new Setting(groupEl)
+      .setName(t('settingsDetails.terminal.nodeRuntimeSettings'))
+      .setHeading();
 
-    const headerActions = header.createDiv({ cls: 'node-runtime-header-actions' });
-    const refreshButton = headerActions.createEl('button', {
+    const runtimeCard = groupEl.createDiv({ cls: 'settings-card node-runtime-settings-card' });
+
+    const overviewRow = runtimeCard.createDiv({ cls: 'setting-item node-runtime-overview-row' });
+    const overviewInfo = overviewRow.createDiv({ cls: 'setting-item-info node-runtime-overview-info' });
+    const runtimeRowsEl = overviewInfo.createDiv({ cls: 'node-runtime-list' });
+    const overviewControl = overviewRow.createDiv({ cls: 'setting-item-control node-runtime-overview-control' });
+    const refreshButton = overviewControl.createEl('button', {
       cls: 'node-runtime-refresh-btn',
       text: t('settingsDetails.terminal.nodeRuntimeRefresh'),
     });
+    refreshButton.setAttribute('type', 'button');
 
-    const runtimeRowsEl = runtimeCard.createDiv({ cls: 'node-runtime-list' });
     this.renderNodeRuntimeSnapshot(runtimeRowsEl, this.context.plugin.getNodeRuntimeSnapshot());
 
     const customPath = this.context.plugin.settings.customNodePath ?? '';
@@ -541,11 +543,13 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
    * Render instance behavior settings
    */
   private renderInstanceBehaviorSettings(containerEl: HTMLElement): void {
-    const instanceCard = containerEl.createDiv({ cls: 'settings-card' });
+    const groupEl = containerEl.createDiv({ cls: 'terminal-settings-group' });
 
-    new Setting(instanceCard)
+    new Setting(groupEl)
       .setName(t('settingsDetails.terminal.instanceBehavior'))
       .setHeading();
+
+    const instanceCard = groupEl.createDiv({ cls: 'settings-card' });
 
     // New instance behavior
     new Setting(instanceCard)
@@ -568,6 +572,43 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
           this.context.plugin.settings.newInstanceBehavior = value;
           void this.context.plugin.saveSettings();
         });
+      });
+
+    // Scrollback buffer size
+    new Setting(instanceCard)
+      .setName(t('settingsDetails.terminal.scrollback'))
+      .setDesc(t('settingsDetails.terminal.scrollbackDesc'))
+      .addText(text => {
+        text.inputEl.addClass('termy-compact-number-input');
+        const inputEl = text
+          .setPlaceholder('5000')
+          .setValue(String(this.context.plugin.settings.scrollback))
+          .onChange((value) => {
+            // Save only while typing, without validation
+            const numValue = parseInt(value);
+            if (!isNaN(numValue)) {
+              this.context.plugin.settings.scrollback = numValue;
+              void this.context.plugin.saveSettings();
+              this.applyScrollbackToOpenTerminals(numValue);
+            }
+          });
+
+        // Validate on blur
+        text.inputEl.addEventListener('blur', () => {
+          const value = text.inputEl.value;
+          const numValue = parseInt(value);
+          if (isNaN(numValue) || numValue < 100 || numValue > 10000) {
+            new Notice('⚠️ ' + t('notices.settings.scrollbackRangeError'));
+            this.context.plugin.settings.scrollback = 5000;
+            void this.context.plugin.saveSettings();
+            text.setValue('5000');
+            this.applyScrollbackToOpenTerminals(5000);
+            return;
+          }
+          this.applyScrollbackToOpenTerminals(numValue);
+        });
+
+        return inputEl;
       });
 
     // Create near an existing terminal
@@ -608,25 +649,29 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
    * Render unified display settings (preview + theme/appearance tabs)
    */
   private renderDisplaySettings(containerEl: HTMLElement): void {
-    const displayCard = containerEl.createDiv({ cls: 'settings-card' });
+    const groupEl = containerEl.createDiv({ cls: 'terminal-settings-group' });
 
-    new Setting(displayCard)
+    new Setting(groupEl)
       .setName(t('settingsDetails.terminal.displaySettings'))
       .setHeading();
+
+    const displayCard = groupEl.createDiv({ cls: 'settings-card' });
 
     // Persistent preview area (always visible regardless of active tab)
     this.renderThemePreview(displayCard);
 
-    // Tab switcher
+    // Subtle segmented tab switcher inside the display card
     const tabBar = displayCard.createDiv({ cls: 'terminal-display-tabs' });
     const themeTabBtn = tabBar.createEl('button', {
       cls: 'terminal-display-tab',
       text: t('settingsDetails.terminal.displayTabTheme'),
     });
+    themeTabBtn.setAttribute('type', 'button');
     const appearanceTabBtn = tabBar.createEl('button', {
       cls: 'terminal-display-tab',
       text: t('settingsDetails.terminal.displayTabAppearance'),
     });
+    appearanceTabBtn.setAttribute('type', 'button');
 
     // Tab content container
     const tabContent = displayCard.createDiv({ cls: 'terminal-display-tab-content' });
@@ -1108,12 +1153,9 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
 
   private renderThemePreview(container: HTMLElement): void {
     const previewSection = container.createDiv({ cls: 'terminal-theme-preview-section' });
-    previewSection.createDiv({
-      cls: 'terminal-theme-preview-title',
-      text: t('settingsDetails.terminal.themePreview'),
-    });
 
     this.themePreviewEl = previewSection.createDiv({ cls: 'terminal-theme-preview' });
+    this.themePreviewEl.setAttribute('aria-label', t('settingsDetails.terminal.themePreview'));
     this.themePreviewEl.createDiv({ cls: 'terminal-theme-preview-bg' });
 
     // Renderer badge in the top-right corner of the preview
@@ -1121,10 +1163,8 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
 
     this.themePreviewContentEl = this.themePreviewEl.createDiv({ cls: 'terminal-theme-preview-content' });
 
-    this.themePreviewContentEl.createDiv({ text: '$ echo "Termy"' });
-    this.themePreviewContentEl.createDiv({ text: 'Termy' });
-    this.themePreviewContentEl.createDiv({ text: '$ ls' });
-    this.themePreviewContentEl.createDiv({ text: 'README.md  scripts  src  package.json' });
+    this.themePreviewContentEl.createDiv({ text: '$ echo "Termy" && ls' });
+    this.themePreviewContentEl.createDiv({ text: 'Termy  README.md  scripts/  src/' });
     const promptLine = this.themePreviewContentEl.createDiv({ cls: 'terminal-theme-preview-prompt-line' });
     promptLine.createSpan({ text: '$ ' });
     this.themePreviewCursorEl = promptLine.createSpan({ cls: 'terminal-theme-preview-cursor' });
@@ -1286,54 +1326,6 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
   }
 
   /**
-   * Render behavior settings
-   */
-  private renderBehaviorSettings(containerEl: HTMLElement): void {
-    const behaviorCard = containerEl.createDiv({ cls: 'settings-card' });
-
-    new Setting(behaviorCard)
-      .setName(t('settingsDetails.terminal.behaviorSettings'))
-      .setHeading();
-
-    // Scrollback buffer size
-    new Setting(behaviorCard)
-      .setName(t('settingsDetails.terminal.scrollback'))
-      .setDesc(t('settingsDetails.terminal.scrollbackDesc'))
-      .addText(text => {
-      const inputEl = text
-        .setPlaceholder('5000')
-        .setValue(String(this.context.plugin.settings.scrollback))
-        .onChange((value) => {
-          // Save only while typing, without validation
-          const numValue = parseInt(value);
-          if (!isNaN(numValue)) {
-            this.context.plugin.settings.scrollback = numValue;
-            void this.context.plugin.saveSettings();
-            this.applyScrollbackToOpenTerminals(numValue);
-          }
-        });
-      
-      // Validate on blur
-      text.inputEl.addEventListener('blur', () => {
-        const value = text.inputEl.value;
-        const numValue = parseInt(value);
-        if (isNaN(numValue) || numValue < 100 || numValue > 10000) {
-          new Notice('⚠️ ' + t('notices.settings.scrollbackRangeError'));
-          this.context.plugin.settings.scrollback = 5000;
-          void this.context.plugin.saveSettings();
-          text.setValue('5000');
-          this.applyScrollbackToOpenTerminals(5000);
-          return;
-        }
-        this.applyScrollbackToOpenTerminals(numValue);
-      });
-      
-      return inputEl;
-    });
-
-  }
-
-  /**
    * Validate the custom Shell path
    * @param containerEl Container element
    * @param path Shell path
@@ -1369,14 +1361,16 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
   }
 
   /**
-   * Render feature visibility settings
+   * Render feature visibility and debug settings in a single compact group
    */
   private renderVisibilitySettings(containerEl: HTMLElement): void {
-    const visibilityCard = containerEl.createDiv({ cls: 'settings-card' });
+    const groupEl = containerEl.createDiv({ cls: 'terminal-settings-group' });
 
-    new Setting(visibilityCard)
+    new Setting(groupEl)
       .setName(t('visibility.visibilitySettings'))
       .setHeading();
+
+    const visibilityCard = groupEl.createDiv({ cls: 'settings-card' });
 
     // Show in the command palette
     new Setting(visibilityCard)
@@ -1426,15 +1420,8 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
           this.context.plugin.updateFeatureVisibility();
         }));
 
-    // Debug settings card
-    const debugCard = containerEl.createDiv({ cls: 'settings-card' });
-
-    new Setting(debugCard)
-      .setName(t('settingsDetails.advanced.performanceAndDebug'))
-      .setHeading();
-
     // Enable debug logging
-    new Setting(debugCard)
+    new Setting(visibilityCard)
       .setName(t('settingsDetails.advanced.debugMode'))
       .setDesc(t('settingsDetails.advanced.debugModeDesc'))
       .addToggle(toggle => toggle
@@ -1453,12 +1440,13 @@ export class TerminalSettingsRenderer implements ISettingsRenderer {
    * Render server connection settings
    */
   private renderServerConnectionSettings(containerEl: HTMLElement): void {
-    const connectionCard = containerEl.createDiv({ cls: 'settings-card' });
+    const groupEl = containerEl.createDiv({ cls: 'terminal-settings-group' });
 
-    new Setting(connectionCard)
+    new Setting(groupEl)
       .setName(t('settingsDetails.advanced.serverConnection'))
-      .setDesc(t('settingsDetails.advanced.serverConnectionDesc'))
       .setHeading();
+
+    const connectionCard = groupEl.createDiv({ cls: 'settings-card' });
 
     // Render the settings content in a conditional section so it can refresh after reset
     this.toggleConditionalSection(

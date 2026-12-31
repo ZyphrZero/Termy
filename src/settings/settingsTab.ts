@@ -92,7 +92,7 @@ export class TerminalSettingTab extends PluginSettingTab {
     
     // Add the Termy logo
     const iconContainer = titleGroup.createDiv({ cls: 'settings-title-icon' });
-    iconContainer.appendChild(createTermyLogoSvg(32));
+    iconContainer.appendChild(createTermyLogoSvg(26));
 
     titleGroup.createDiv({ cls: 'settings-title', text: t('settings.header.title') });
 

@@ -6,7 +6,7 @@
  * is purely metadata — actual execution still goes through {@link runPresetScript}.
  *
  * Termy currently only ships "coding agent" launchers (Claude Code, Codex,
- * OpenCode, Hermes, Pi, dsh-TUI). The category type is left as a discriminated union
+ * OpenCode, Hermes, Pi, dsh-TUI, Antigravity CLI). The category type is left as a discriminated union
  * with one arm so it stays explicit at every render site — adding a new
  * product category in the future means widening this type and revisiting
  * every call site, which is exactly the friction we want.
@@ -45,7 +45,8 @@ export interface PartitionedLaunchers<TScript extends { id: string }> {
  */
 export type LatestVersionRegistry =
   | { kind: 'npm'; package: string }
-  | { kind: 'github-release'; repo: string };
+  | { kind: 'github-release'; repo: string }
+  | { kind: 'antigravity-release' };
 
 /**
  * Catalog entry for a preset script that should be classified as an AI launcher.
@@ -231,14 +232,32 @@ export const AI_LAUNCHER_CATALOG: readonly AiLauncherCatalogEntry[] = [
     },
     versionRegistry: { kind: 'npm', package: '@deepseek-harness-tui/dsh-tui' },
     upgradeCommands: {
-      darwin: 'dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@latest',
-      linux: 'dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@latest',
-      win32: 'dsh plugin --profile dsh-tui add @deepseek-harness-tui/dsh-tui@latest',
+      darwin: 'dsh-tui update',
+      linux: 'dsh-tui update',
+      win32: 'dsh-tui update',
     },
     // The upstream launcher needs both the official dsh CLI and its TUI
     // profile package on first install.
     npmPackage: '@deepseek-harness-tui/dsh-tui',
     npmInstallPackages: ['@deepseek-ai/dsh', '@deepseek-harness-tui/dsh-tui'],
+  },
+  {
+    presetId: 'antigravity',
+    category: 'coding-agent',
+    detectCommand: 'agy',
+    installDocsUrl: 'https://antigravity.google/docs/getting-started/?tab=cli',
+    installCommands: {
+      // Google Antigravity CLI ships as a standalone native binary; no Node.js required.
+      darwin: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+      linux: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+      win32: 'irm https://antigravity.google/cli/install.ps1 | iex',
+    },
+    versionRegistry: { kind: 'antigravity-release' },
+    upgradeCommands: {
+      darwin: 'agy update',
+      linux: 'agy update',
+      win32: 'agy update',
+    },
   },
 ];
 

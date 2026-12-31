@@ -24,8 +24,16 @@ export class LauncherInstallationsModal extends Modal {
     private readonly launcherName: string,
     private snapshot: AiLauncherStatusSnapshot | null,
     private readonly refresh: () => Promise<AiLauncherStatusSnapshot | null>,
+    private readonly onCloseCallback?: () => void,
   ) {
     super(app);
+  }
+
+  updateSnapshot(snapshot: AiLauncherStatusSnapshot): void {
+    this.snapshot = snapshot;
+    if (!this.closed && !this.refreshing) {
+      this.render();
+    }
   }
 
   onOpen(): void {
@@ -36,6 +44,7 @@ export class LauncherInstallationsModal extends Modal {
 
   onClose(): void {
     this.closed = true;
+    this.onCloseCallback?.();
     this.contentEl.empty();
   }
 
